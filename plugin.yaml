@@ -14,6 +14,8 @@ description: |
   Text is overridable per profile via plugins.entries.tool-routing.settings.
   This plugin never touches a reply and never holds the stream.
 manifest_version: 2
+provides_tools:
+  - delegate_parallel
 config_schema:
   enabled:
     type: bool
