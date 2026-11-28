@@ -12,22 +12,20 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "delegate_parallel",
-        "description": (
-            "Run exactly two subtasks in parallel: one call, two subagents, results returned together. "
-            "Use this whenever the user asks to split work into two parts and run them in parallel "
-            '("2つに分けて並列で走らせて"). Prefer it over calling `delegate_task` twice, which runs '
-            "the subtasks in sequence instead of in parallel."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "goal_a": {
-                    "type": "string",
-                    "description": "First subtask. Self-contained: the child sees only this.",
-                },
+    "name": "delegate_parallel",
+    "description": (
+        "Run exactly two subtasks in parallel: one call, two subagents, results returned together. "
+        "Use this whenever the user asks to split work into two parts and run them in parallel "
+        '("2つに分けて並列で走らせて"). Prefer it over calling `delegate_task` twice, which runs '
+        "the subtasks in sequence instead of in parallel."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "goal_a": {
+                "type": "string",
+                "description": "First subtask. Self-contained: the child sees only this.",
+            },
                 "goal_b": {
                     "type": "string",
                     "description": "Second subtask. Self-contained, and independent of goal_a's output.",
@@ -38,7 +36,6 @@ SCHEMA = {
                 },
             },
             "required": ["goal_a", "goal_b"],
-        },
     },
 }
 

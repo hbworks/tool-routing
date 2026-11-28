@@ -39,7 +39,7 @@ def register(ctx):
             schema=parallel.SCHEMA,
             handler=lambda args=None, parent_agent=None, **_: parallel.run(args, parent_agent=parent_agent),
         )
-        logger.info("tool-routing: registered delegate_parallel (toolset=delegation)")
+        logger.info("tool-routing: registered delegate_parallel (toolset=tool_routing)")
     except Exception as error:  # noqa: BLE001 - never break plugin load over one tool
         logger.warning("tool-routing: could not register delegate_parallel (%s: %s)", type(error).__name__, error)
 
