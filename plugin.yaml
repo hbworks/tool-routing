@@ -1,0 +1,39 @@
+name: tool-routing
+version: 0.1.0
+author: hbworks
+description: |
+  Tool-routing rules as a bounded, cache-safe system prompt section. Three
+  branches, each measured on Qwen3.6-35B-A3B Q4 against a 10-row agent battery:
+  a request to split work into parallel subtasks goes to delegate_task with
+  tasks[]; a deferred tool whose name and arguments are already known goes
+  straight to tool_call (discovery only when the tool is unknown); facts only the
+  user can supply are asked for instead of guessed. A7 and A5 held 4/4 runs with
+  this wording; a two-way version without the "ask" branch made the model call
+  tool_search on under-specified requests. Rendered once per session and on
+  compaction, so it lands in the cached prefix and never breaks the prompt cache.
+  Text is overridable per profile via plugins.entries.tool-routing.settings.
+  This plugin never touches a reply and never holds the stream.
+manifest_version: 2
+config_schema:
+  enabled:
+    type: bool
+    default: true
+    description: >-
+      Register the section when the plugin loads. Read at plugin load, so a change
+      takes effect in a new session/process, not mid-session.
+  text:
+    type: str
+    default: ""
+    description: Inline replacement for the built-in rule (empty = built-in default).
+  text_file:
+    type: str
+    default: ""
+    description: >-
+      Absolute or ~-prefixed UTF-8 file that overrides text. Unreadable or empty
+      files fall back to text, then to the built-in default.
+  max_chars:
+    type: int
+    default: 3000
+    description: >-
+      Character ceiling for the rendered block. Clamped to 1-4000 (core's own cap);
+      a block over the ceiling is truncated at a line boundary, never dropped.
