@@ -79,8 +79,9 @@ config_schema:
     description: >-
       Dotenv file to read router_api_key_env from when the environment variable is
       not set. Needed because the gateway process does not inherit the profile's
-      .env into os.environ (measured 2026-11-29: keylen=0 at load). Put the path to
-      the profile's .env here — the token stays in .env, never in plugin settings.
+      .env into its process environment (measured 2026-11-29: keylen=0 at load).
+      Put the path to the profile's .env here — the token stays in .env, never in
+      plugin settings.
   router_timeout_s:
     type: float
     default: 2.0
