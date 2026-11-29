@@ -4,7 +4,10 @@ Not a unit test: this talks to a live /v1/systemone endpoint. It exists so the
 numbers in the README and plugin.yaml can be reproduced on the same rows, and so a
 tuning change can be compared against them instead of a remembered figure.
 
+    # llama-server (no auth, no model id):
     python3 tests/measure_router.py --url http://127.0.0.1:8080/v1/systemone
+    # LM Studio (bearer token from $LM_API_KEY, model id required):
+    python3 tests/measure_router.py --url http://127.0.0.1:1234/v1/systemone --model d1-3b
     python3 tests/measure_router.py --trigger 0          # the old "always prepend"
     python3 tests/measure_router.py --main .../router-ja-20.json --hardneg .../router-ja-hardneg.json
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +54,12 @@ def main() -> int:
     parser.add_argument("--trigger", type=int, default=None,
                         help="override router_context_trigger_chars (0 = always prepend)")
     parser.add_argument("--timeout", type=float, default=30.0)
+    # LM Studio requires a bearer token; llama-server does not. Default to the env var
+    # the plugin itself reads so an LM Studio run needs no extra flag.
+    parser.add_argument("--api-key", default=os.environ.get("LM_API_KEY", ""),
+                        help="bearer token (default: $LM_API_KEY); empty for llama-server")
+    parser.add_argument("--model", default="",
+                        help="model id for backends that require one (LM Studio: d1-3b)")
     args = parser.parse_args()
 
     rh = load_plugin()
@@ -65,7 +75,8 @@ def main() -> int:
             history = item.get("history") if own_history else session_history(items, index)
             state = hook.state_for(item["prompt"], history)
             choice, probability = rh.parse_decision(
-                rh.post_json(args.url, rh.build_payload(state), timeout=args.timeout))
+                rh.post_json(args.url, rh.build_payload(state, model=args.model),
+                             timeout=args.timeout, api_key=args.api_key))
             rows.append({"id": item["id"], "gold": item["gold"], "choice": choice,
                          "p": probability, "state": state})
         return rows
