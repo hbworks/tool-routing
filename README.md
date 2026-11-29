@@ -184,7 +184,16 @@ A3（「2つに分けて並列で」）は節では直らない（上記）。�
 
 ただし**全ターンに前置してはいけない**。長い自己完結の依頼ではラベルが変わらず確信度だけ動き（R08 `ask_user` p=.46→.89）、先行の Q8 測定では R03 の split が閾値割れした。そこで `router_context_trigger_chars`（既定 **30字**）を追加し、**短い依頼のときだけ**前置する。同一38行の再測定では main 19/20・delegate 5/5、follow-up 9/10・delegate 5/5、hard-negative 誤注入 0 で、常時前置（main 18/20）より厳密に良い。測定は各条件1回・n=10 で、実セッションへの一般化は未確立。再現は `tests/measure_router.py`。
 
-Q8_0 再測定では `router-ja-20` と `router-ja-hardneg` を各3回実行し、各回同じ出力だった。hard-negative H8 は `delegate_parallel` を選ぶが p=.664 で閾値0.7未満。buddy の `router_url` は現在 **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `router_model: d1-3b`）** で、実セッションでも注入を確認済み（長文 p=.802 / 15字の追撃 p=.932 → `delegate_task[2]` が2回＝子4）。旧経路の llama-server `:8080` は停止し、ローカルの GGUF コピーも削除済み。ローカル実測の詳細は gitignore 対象 `docs/d1-router-measurement.md` に記載。
+量子化の差（同じ LM Studio `d1-3b` エンドポイント、同じ fixture、条件ごと1回）:
+
+| Q | follow-up 注入 | main-20 ラベル / 注入 | hard-negative ラベル / 誤注入 |
+|---|---|---|---|
+| Q4_K_M | 5/5 | 19/20 / **4/5** | 4/8 / 0 |
+| **Q8_0** | 5/5 | 19/20 / **5/5** | 5/8 / 0 |
+
+**Q4 は main-20 の委譲が1件ゲートを割る**（境界確率が弱い）。Q8 に替えると 5/5 に戻り、hard-negative のラベルも 4/8→5/8。H8 は Q8 では `do_directly` p=.372（誤注入なし）。
+
+buddy の `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `router_model: d1-3b`）** で、実セッションでも注入を確認済み（長文 p=.802 / 15字の追撃 p=.932 → `delegate_task[2]` が2回＝子4）。旧経路の llama-server `:8080` は停止し、ローカルの GGUF コピーも削除済み。ローカル実測の詳細は gitignore 対象 `docs/d1-router-measurement.md` に記載。
 
 そのターンだけ `pre_tool_call` が**分割を強制**する（`route` を切り替える2つ目の口）:
 
