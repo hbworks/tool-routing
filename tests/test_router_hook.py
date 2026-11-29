@@ -1,0 +1,195 @@
+"""Router hook tests: the gate arithmetic, the failure modes, and the skip rules.
+
+No network and no model: the poster is injected, so a decision is a dict.
+"""
+
+import unittest
+
+import router_hook
+
+
+def reply(choice, probabilities=None, confidence=0.5):
+    return {"answers": {"action": {"choice": choice, "confidence": confidence,
+                                   "probabilities": probabilities or {}}}}
+
+
+def config(**settings):
+    def getter(key, default=None):
+        return settings.get(key, default)
+    return getter
+
+
+class SettingsTests(unittest.TestCase):
+    def test_disabled_by_default(self):
+        self.assertFalse(router_hook.RouterHook(get_config=config()).enabled())
+
+    def test_enabled_reads_string_booleans(self):
+        self.assertTrue(router_hook.RouterHook(get_config=config(router_enabled="true")).enabled())
+        self.assertFalse(router_hook.RouterHook(get_config=config(router_enabled="off")).enabled())
+
+    def test_threshold_is_clamped(self):
+        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold=5)).threshold(), 1.0)
+        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold=-1)).threshold(), 0.0)
+        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold="x")).threshold(), 0.5)
+
+    def test_timeout_falls_back_when_not_positive(self):
+        self.assertEqual(router_hook.RouterHook(get_config=config(router_timeout_s=0)).timeout(), 2.0)
+
+    def test_url_falls_back_when_blank(self):
+        self.assertEqual(router_hook.RouterHook(get_config=config(router_url="  ")).url(), router_hook.DEFAULT_URL)
+
+    def test_a_raising_config_getter_does_not_break_the_hook(self):
+        def boom(key, default=None):
+            raise RuntimeError("config unavailable")
+        hook = router_hook.RouterHook(get_config=boom)
+        self.assertFalse(hook.enabled())
+        self.assertEqual(hook.threshold(), 0.5)
+
+
+class ParseTests(unittest.TestCase):
+    def test_reads_the_chosen_labels_probability(self):
+        self.assertEqual(router_hook.parse_decision(reply("delegate_parallel", {"delegate_parallel": 0.84})),
+                         ("delegate_parallel", 0.84))
+
+    def test_ignores_confidence(self):
+        choice, prob = router_hook.parse_decision(
+            reply("ask_user", {"ask_user": 0.2, "single_tool": 0.8}, confidence=0.99))
+        self.assertEqual((choice, prob), ("ask_user", 0.2))
+
+    def test_unknown_choice_or_missing_body_abstains(self):
+        for body in (None, {}, {"answers": {}}, {"answers": {"action": {"choice": "kanban"}}}, reply("delegate_parallel")):
+            choice, prob = router_hook.parse_decision(body)
+            if body == reply("delegate_parallel"):
+                self.assertEqual((choice, prob), ("delegate_parallel", None))
+            else:
+                self.assertEqual((choice, prob), ("", None), body)
+
+
+class HintTests(unittest.TestCase):
+    def setUp(self):
+        self.poster = lambda url, payload, timeout, api_key='': reply("delegate_parallel", {"delegate_parallel": 0.9})
+        self.hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True), poster=self.poster)
+
+    def test_delegate_class_above_threshold_injects_english_imperative(self):
+        hint = self.hook.hint_for("テストと README 更新を2つに分けて並列で")
+        self.assertIn("delegate_parallel", hint)
+        self.assertIn("goal_a", hint)
+        self.assertIn("tool_call", hint)
+        self.assertIn("Do not", hint)
+
+    def test_below_threshold_injects_nothing(self):
+        self.hook._post = lambda url, payload, timeout, api_key='': reply("delegate_parallel", {"delegate_parallel": 0.4})
+        self.assertIsNone(self.hook.hint_for("2つに分けて並列で"))
+
+    def test_other_classes_inject_nothing(self):
+        self.hook._post = lambda url, payload, timeout, api_key='': reply("ask_user", {"ask_user": 0.9})
+        self.assertIsNone(self.hook.hint_for("担当者にメールして"))
+
+    def test_a_message_that_already_names_the_tool_is_left_alone(self):
+        called = []
+        self.hook._post = lambda url, payload, timeout, api_key='': called.append(1)
+        self.assertIsNone(self.hook.hint_for("delegate_task で2つに分けて"))
+        self.assertEqual(called, [])
+
+    def test_router_failure_is_an_abstention(self):
+        def boom(url, payload, timeout, api_key=""):
+            raise OSError("connection refused")
+        self.hook._post = boom
+        self.assertIsNone(self.hook.hint_for("2つに分けて並列で"))
+
+    def test_the_token_comes_from_the_named_env_var(self):
+        import os
+        seen = {}
+
+        def capture(url, payload, timeout, api_key=""):
+            seen["key"] = api_key
+            return reply("ask_user")
+        os.environ["D1_TEST_TOKEN"] = "tok-123"
+        try:
+            hook = router_hook.RouterHook(get_config=config(router_api_key_env="D1_TEST_TOKEN"), poster=capture)
+            hook.hint_for("x")
+        finally:
+            os.environ.pop("D1_TEST_TOKEN", None)
+        self.assertEqual(seen["key"], "tok-123")
+
+    def test_missing_env_var_yields_no_token(self):
+        seen = {}
+
+        def capture(url, payload, timeout, api_key=""):
+            seen["key"] = api_key
+            return reply("ask_user")
+        hook = router_hook.RouterHook(get_config=config(router_api_key_env="NO_SUCH_VAR_X"), poster=capture)
+        hook.hint_for("x")
+        self.assertEqual(seen["key"], "")
+
+    def test_timeout_setting_is_passed_through(self):
+        seen = {}
+
+        def capture(url, payload, timeout, api_key=""):
+            seen["timeout"] = timeout
+            return reply("ask_user")
+        hook = router_hook.RouterHook(get_config=config(router_timeout_s=3.5), poster=capture)
+        hook.hint_for("x")
+        self.assertEqual(seen["timeout"], 3.5)
+
+
+class HookTests(unittest.TestCase):
+    def build(self, **settings):
+        payload_settings = {"router_enabled": True, **settings}
+        return router_hook.RouterHook(
+            get_config=config(**payload_settings),
+            poster=lambda url, payload, timeout, api_key='': reply("delegate_parallel", {"delegate_parallel": 0.9}),
+        )
+
+    def test_returns_context_for_the_delegate_class(self):
+        result = self.build().on_pre_llm_call(session_id="s1", user_message="2つに分けて並列で")
+        self.assertIn("delegate_task", result["context"])
+
+    def test_disabled_hook_never_calls_the_router(self):
+        called = []
+        hook = router_hook.RouterHook(get_config=config(router_enabled=False),
+                                      poster=lambda *a, **k: called.append(1))
+        self.assertIsNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
+        self.assertEqual(called, [])
+
+    def test_the_same_message_is_not_injected_twice_in_one_session(self):
+        hook = self.build()
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
+        self.assertIsNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
+
+    def test_a_different_message_gets_its_own_injection(self):
+        hook = self.build()
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message="3つに分けて"))
+
+    def test_non_string_message_is_ignored(self):
+        self.assertIsNone(self.build().on_pre_llm_call(session_id="s1", user_message=None))
+
+    def test_missing_kwargs_do_not_raise(self):
+        self.assertIsNone(self.build().on_pre_llm_call())
+
+
+class RegisterTests(unittest.TestCase):
+    def test_registers_the_pre_llm_call_hook(self):
+        calls = []
+
+        class Ctx:
+            def get_config(self, key, default=None):
+                return default
+
+            def register_hook(self, name, callback, **kwargs):
+                calls.append((name, callback))
+
+        hook = router_hook.register(Ctx())
+        self.assertIsNotNone(hook)
+        self.assertEqual(calls[0][0], "pre_llm_call")
+
+    def test_host_without_register_hook_is_reported_not_raised(self):
+        class Ctx:
+            pass
+        self.assertIsNone(router_hook.register(Ctx()))
+
+
+if __name__ == "__main__":
+    unittest.main()

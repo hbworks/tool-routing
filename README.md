@@ -3,7 +3,7 @@
 エージェントの**ツール選択を補助する** Hermes プラグイン。システムプロンプトに短いルール節を1つ注入するだけで、
 返信本文には一切触らない（ストリーミングも止めない、ターンごとのトークンも増えない）。
 
-中身は3行。どれも Qwen3.6-35B-A3B Q4（会社機 64GB）の 10行 agent battery で、
+中身は3行。どれも Qwen3.6-35B-A3B Q4（Mac Studio M5 Max 64GB）の 10行 agent battery で、
 「入れると通る／入れないと落ちる」を確認したものだけを残している。
 
 ```
@@ -144,6 +144,47 @@ in-process で `render_system_prompt_sections()` を叩く検証は、`plugins.i
 - **セッション開始時に固定**される。設定を変えても既存セッションのプロンプトは変わらない（`/new` か再起動）
 - 文面は「指示」であって「保証」ではない。単発の成功で文面を確定しない（同一条件 n≥3）
 - ローカルモデルのツール選択は不安定で、同じ文面でも別の行が動く。**この節を増やして直そうとしない**
+
+## ルーター（任意・既定 off）: A3 を判断モデルに決めさせる
+
+A3（「2つに分けて並列で」）は節では直らない（上記）。一方で**判断そのものは当たる**ので、
+ローカルの判断専用モデル（Liquid d1-3B、`/v1/systemone`）に毎ターン1問だけ聞き、
+`delegate_parallel` かつ確率が閾値以上のときだけ、**英語1段落をユーザーメッセージに追記**する。
+
+```
+register(ctx)
+  └─ ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)
+        settings.router_enabled が true のときだけ動く（既定 false）
+        戻り値 {"context": "..."} = システムプロンプトではなくユーザーメッセージ側に付く
+        → キャッシュ済みプレフィックスを壊さない / ツールは絶対にブロックしない（fail-open）
+```
+
+実測（Mac mini M6 32GB、20件の日本語依頼）: d1-3B-Q8 19/20・delegate 5/5・誤検出 0/15。
+A3 の測定は **0/3（ヒント無し）→ 6/6（ヒント有り）**。
+
+ヒントの宛先は **`tool_call` 経由の `delegate_parallel`**（`goal_a`/`goal_b` が両方 required）にする。
+`delegate_task` に向けると `tasks` 1件で呼ばれ続けて落ちる（実測 2/6、失敗3件が tasks=1）。
+**散文で「2件にしろ」と書くより、必要引数が2つあるツールに渡す方が効く**。
+詳細は `model-bench/docs/d1-router-measurement.md`。
+
+| 設定 | 既定 | 意味 |
+|---|---|---|
+| `router_enabled` | false | フックを登録する |
+| `router_url` | `http://127.0.0.1:8080/v1/systemone` | LM Studio は `http://127.0.0.1:1234/v1/systemone` |
+| `router_model` | `""` | 複数モデルを載せるサーバでは必須（LM Studio / Splash） |
+| `router_api_key_env` | `LM_API_KEY` | トークンの環境変数名 |
+| `router_api_key_file` | `""` | **gateway は profile の .env を os.environ に持たない**ので、その .env のパスを指す |
+| `router_threshold` | 0.5 | `probabilities[choice]` に対する閾値。**0.7 推奨**（0.5 では hard negative を誤爆） |
+| `router_timeout_s` | 2.0 | タイムアウトは「何もしない」であってエラーではない |
+
+**落とし穴（実測）**
+
+- コード変更は `plugins disable → enable` で **hooks だけ即時反映**（節とツールは次セッション）。
+  `active in the running gateway now: hooks; deferred: system prompt (next session), tools (next session)`
+- 切り分けは `register()` に `logger.warning` で `__file__` と解決済み設定・鍵の有無を出す1行。
+  INFO はセッション側のログレベルで落ちるので、WARNING で出す
+- ルーターが 401/接続不可のときは**無言で何もしない**（fail-open）。「効いていない」と思ったら
+  まず鍵を見る
 
 ## 作者
 

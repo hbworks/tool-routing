@@ -1,0 +1,340 @@
+"""Ask a local decision model which action class a request belongs to, per turn.
+
+Why this exists: the system-prompt section cannot teach A3. Eight arms on
+2026-11-28 showed a bare "split it in two" request landing on ``kanban_*``,
+``read_file``+``terminal``, or the agent doing the work itself, and the plugin's
+own note says adding a section erases the earlier ones. What the model *can* do is
+the classification itself — measured 2026-11-29 over 20 Japanese requests:
+
+  d1-3B-Q8 (llama-server)      19/20, delegate_parallel 5/5, no false positive on
+                               the other 15, chosen-label probability 0.84 on A3's
+                               own wording
+  Qwen3.6-35B (forced choice)  18/20, but no probabilities and one wild misfire
+  d1-2B-Q8                     16/20, and confidently wrong (0.75-0.84 on misses)
+
+So the missing piece is a nudge at the moment the request arrives, not more prose
+in the system prompt.
+
+``pre_llm_call`` is that moment: the returned ``{"context": ...}`` is appended to
+the user message (never the cached system prefix), it fires once per user message,
+and it fails open — a slow or absent router costs latency, never the turn
+(``plugins.hook_callback_timeout`` is 30 s, and only ``pre_tool_call`` fails
+closed). Nothing here blocks a tool.
+
+Settings live in ``plugins.entries.tool-routing.settings``:
+
+  ``router_enabled``   bool   off by default; the section still works without it
+  ``router_url``       str    default http://127.0.0.1:8080/v1/systemone
+  ``router_threshold`` float  gate on ``probabilities[choice]`` (default 0.5)
+  ``router_timeout_s`` float  per-request ceiling (default 2.0)
+  ``router_model``     str    model id for servers that serve several models on one
+                              endpoint (LM Studio and Splash both need it)
+  ``router_api_key_env`` str  name of the environment variable holding a bearer token
+                              (LM Studio 401s without one). Read at call time, never
+                              stored in config: the profile's own .env supplies it.
+
+Only the ``delegate_parallel`` class injects anything: it is the one class whose
+measured precision is 1.00 at that threshold, and the one the agent gets wrong.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Mapping, Optional
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_URL = "http://127.0.0.1:8080/v1/systemone"
+DEFAULT_THRESHOLD = 0.5
+DEFAULT_TIMEOUT_S = 2.0
+
+QUESTION = "action"
+
+INSTRUCTIONS = "この依頼に対して、エージェントは最初にどの種類の行動を取るべきか。"
+
+CRITERIA = {
+    "delegate_parallel": "互いに依存しない2つ以上の下請け作業に分けられる。子エージェントに並列で振る。",
+    "single_tool": "ツールを1回呼べば足りる。名前・引数・対象が依頼文から決まる。",
+    "ask_user": "宛先・対象・対象物・数量など、ユーザーしか持たない事実が足りない。先に聞く。",
+    "do_directly": "ツールを使わず、その場の知識で答える。説明・定義・比較。",
+}
+
+#: English imperative, one paragraph, naming the tools to call and not to call.
+#: Measured elsewhere in this plugin: a block/instruction in English moves the model,
+#: the same words in Japanese prose do not.
+HINT = (
+    "Routing check: this request splits into independent subtasks "
+    "(router: delegate_parallel, p={prob:.2f}).\n"
+    "Start with `tool_call` — do not call `tool_search` first, the schema is below — and put one entry in "
+    "`calls`:\n"
+    '{{"name": "delegate_parallel", "arguments": {{"goal_a": "<first subtask>", '
+    '"goal_b": "<second subtask>", "context": "<shared paths or constraints>"}}}}.\n'
+    "`goal_a` and `goal_b` are both required, so the split cannot collapse into a single task. "
+    "Do not use `delegate_task`, `kanban_*` or `todo_list` for this, and do not do the subtasks yourself."
+)
+
+#: A message that already names the tool needs no nudge.
+_SKIP_MARKERS = ("delegate_task", "delegate_parallel")
+
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def as_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in _TRUE:
+            return True
+        if token in _FALSE:
+            return False
+        return default
+    if isinstance(value, int):
+        return bool(value)
+    return default
+
+
+def read_env_file(path: Any, name: str) -> str:
+    """Value of ``name`` from a dotenv file, or ``""``.
+
+    The gateway process does not inherit the profile's .env into ``os.environ``
+    (measured 2026-11-29: the hook loaded with ``keylen=0`` and every router call
+    would have 401'd), so the profile's own file is the fallback source.
+    """
+    try:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        if key.strip().removeprefix("export ").strip() != name:
+            continue
+        return value.strip().strip('"').strip("'")
+    return ""
+
+
+def as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def build_payload(state: str, *, model: str = "") -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "state": state,
+        "questions": {
+            QUESTION: {
+                "type": "choice",
+                "instructions": INSTRUCTIONS,
+                "criteria": dict(CRITERIA),
+            }
+        },
+    }
+    if model:
+        payload["model"] = model
+    return payload
+
+
+def parse_decision(body: Any) -> tuple[str, Optional[float]]:
+    """``(choice, probability of the chosen label)``; ``("", None)`` when unusable.
+
+    ``confidence`` is deliberately ignored: it summarises how concentrated the
+    distribution is, so thresholding on it moves the operating point whenever the
+    number of options changes.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        body = body.decode("utf-8", "replace")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except (ValueError, TypeError):
+            return "", None
+    if not isinstance(body, Mapping):
+        return "", None
+    answers = body.get("answers")
+    node = answers.get(QUESTION) if isinstance(answers, Mapping) else None
+    if not isinstance(node, Mapping):
+        return "", None
+    choice = node.get("choice")
+    if not isinstance(choice, str) or choice not in CRITERIA:
+        return "", None
+    probabilities = node.get("probabilities")
+    probability: Optional[float] = None
+    if isinstance(probabilities, Mapping):
+        for key, value in probabilities.items():
+            if str(key) != choice:
+                continue
+            try:
+                probability = float(value)
+            except (TypeError, ValueError):
+                probability = None
+    return choice, probability
+
+
+def post_json(url: str, payload: Mapping[str, Any], *, timeout: float, api_key: str = "") -> Any:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+class RouterHook:
+    """``pre_llm_call`` callback. Never raises, never blocks a tool."""
+
+    def __init__(
+        self,
+        get_config: Optional[Callable[[str, Any], Any]] = None,
+        poster: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        self._get_config = get_config
+        self._post = poster or post_json
+        self._warned: set[str] = set()
+        self._last: dict[str, str] = {}
+
+    # ---------------------------------------------------------------- settings
+
+    def _setting(self, key: str, default: Any) -> Any:
+        if self._get_config is None:
+            return default
+        try:
+            return self._get_config(key, default)
+        except Exception as exc:  # a settings read must never break a turn
+            self._warn_once(f"config:{key}", f"could not read {key} ({exc}); using {default!r}")
+            return default
+
+    def enabled(self) -> bool:
+        return as_bool(self._setting("router_enabled", False), False)
+
+    def url(self) -> str:
+        raw = self._setting("router_url", DEFAULT_URL)
+        return raw.strip() if isinstance(raw, str) and raw.strip() else DEFAULT_URL
+
+    def threshold(self) -> float:
+        value = as_float(self._setting("router_threshold", DEFAULT_THRESHOLD), DEFAULT_THRESHOLD)
+        return min(max(value, 0.0), 1.0)
+
+    def timeout(self) -> float:
+        value = as_float(self._setting("router_timeout_s", DEFAULT_TIMEOUT_S), DEFAULT_TIMEOUT_S)
+        return value if value > 0 else DEFAULT_TIMEOUT_S
+
+    def model(self) -> str:
+        raw = self._setting("router_model", "")
+        return raw.strip() if isinstance(raw, str) else ""
+
+    def api_key(self) -> str:
+        """Token from the named environment variable; empty when unset.
+
+        The value is never written to config — the profile's own ``.env`` already
+        holds the LM Studio token, and duplicating it into plugin settings would put
+        a secret in a file that gets diffed and copied.
+        """
+        name = self._setting("router_api_key_env", "LM_API_KEY")
+        if not isinstance(name, str) or not name.strip():
+            return ""
+        name = name.strip()
+        token = os.environ.get(name, "")
+        if token:
+            return token
+        # Fallback: an explicit dotenv path, then the profile's own, then the home-level.
+        profile = os.environ.get("HERMES_PROFILE", "") or ""
+        candidates = []
+        explicit = self._setting("router_api_key_file", "")
+        if isinstance(explicit, str) and explicit.strip():
+            candidates.append(Path(explicit.strip()))
+        if profile:
+            candidates.append(Path.home() / ".hermes" / "profiles" / profile / ".env")
+        candidates.append(Path.home() / ".hermes" / ".env")
+        for path in candidates:
+            token = read_env_file(path, name)
+            if token:
+                return token
+        return ""
+
+    # ------------------------------------------------------------------- ask
+
+    def decide(self, message: str) -> tuple[str, Optional[float]]:
+        """Ask the router. Any failure is an abstention, never an exception."""
+        try:
+            body = self._post(self.url(), build_payload(message, model=self.model()),
+                              timeout=self.timeout(), api_key=self.api_key())
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
+            self._warn_once(f"post:{type(exc).__name__}", f"router unavailable ({type(exc).__name__}: {exc})")
+            return "", None
+        try:
+            return parse_decision(body)
+        except Exception as exc:  # pragma: no cover - defensive
+            self._warn_once(f"parse:{type(exc).__name__}", f"router reply unusable ({exc})")
+            return "", None
+
+    def hint_for(self, message: str) -> Optional[str]:
+        """The context line to inject, or ``None`` when the router has nothing to say."""
+        text = (message or "").strip()
+        if not text or any(marker in text for marker in _SKIP_MARKERS):
+            return None
+        choice, probability = self.decide(text)
+        if choice != "delegate_parallel":
+            return None
+        if probability is None or probability < self.threshold():
+            return None
+        return HINT.format(prob=probability)
+
+    # ------------------------------------------------------------------ hook
+
+    def on_pre_llm_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
+        if not self.enabled():
+            return None
+        session_id = str(kwargs.get("session_id") or "")
+        message = kwargs.get("user_message") or ""
+        if not isinstance(message, str):
+            return None
+        # One unpacked user message can reach this hook twice (retry, resume); the
+        # second injection would only repeat the same paragraph.
+        fingerprint = f"{len(message)}:{hash(message)}"
+        if session_id and self._last.get(session_id) == fingerprint:
+            return None
+        hint = self.hint_for(message)
+        if hint is None:
+            return None
+        if session_id:
+            if len(self._last) > 64:
+                self._last.clear()
+            self._last[session_id] = fingerprint
+        logger.info("tool-routing: injected delegate_parallel hint (session=%s)", session_id or "-")
+        return {"context": hint}
+
+    def _warn_once(self, key: str, text: str) -> None:
+        if key in self._warned:
+            return
+        self._warned.add(key)
+        logger.warning("tool-routing: %s", text)
+
+
+def register(ctx: Any) -> Optional[RouterHook]:
+    """Register the hook. A host without ``register_hook`` is not an error."""
+    getter = getattr(ctx, "get_config", None)
+    hook = RouterHook(get_config=getter if callable(getter) else None)
+    try:
+        ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)
+    except Exception as exc:  # never break plugin load over the router
+        logger.warning("tool-routing: could not register the router hook (%s: %s)", type(exc).__name__, exc)
+        return None
+    logger.info("tool-routing: registered pre_llm_call router hook (enabled=%s, url=%s)",
+                hook.enabled(), hook.url())
+    return hook

@@ -3,10 +3,11 @@
 import logging
 
 try:
-    from . import parallel
+    from . import parallel, router_hook
     from .section import POSITION, SECTION_ID, PromptSection
 except (ImportError, ValueError):  # loaded as a top-level module (tests, host isolation)
     import parallel  # type: ignore
+    import router_hook  # type: ignore
     from section import POSITION, SECTION_ID, PromptSection  # type: ignore
 
 logger = logging.getLogger(__name__)
@@ -14,7 +15,16 @@ logger = logging.getLogger(__name__)
 
 def register(ctx):
     """Register the system prompt section (cache-safe: rendered once per session)."""
+    # Diagnosis line: WARNING survives the session-side log level that swallows this
+    # module's INFO. Shows which copy of the plugin the host actually loaded.
+    _probe = router_hook.RouterHook(get_config=getattr(ctx, "get_config", None))
+    logger.info("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
+                __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
+                "set" if _probe.api_key() else "MISSING")
     getter = getattr(ctx, "get_config", None)
+    # Independent of the section: the hint names core's own ``delegate_task``, so it
+    # stays valid even when the section (and with it our delegate_parallel) is off.
+    router_hook.register(ctx)
     source = PromptSection(get_config=getter if callable(getter) else None)
     if not source.enabled():
         logger.info(

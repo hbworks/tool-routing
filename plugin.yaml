@@ -16,6 +16,8 @@ description: |
 manifest_version: 2
 provides_tools:
   - delegate_parallel
+provides_hooks:
+  - pre_llm_call
 config_schema:
   enabled:
     type: bool
@@ -39,3 +41,42 @@ config_schema:
     description: >-
       Character ceiling for the rendered block. Clamped to 1-4000 (core's own cap);
       a block over the ceiling is truncated at a line boundary, never dropped.
+  router_enabled:
+    type: bool
+    default: false
+    description: >-
+      Register the pre_llm_call router hook. When on, a local decision model
+      (Liquid d1 via /v1/systemone) classifies each user message and, only for the
+      delegate_parallel class above router_threshold, adds one English line to the
+      user message telling the agent to call delegate_task with tasks[]. The system
+      prompt section is unaffected; the hook fails open and never blocks a tool.
+  router_url:
+    type: str
+    default: "http://127.0.0.1:8080/v1/systemone"
+    description: >-
+      System One endpoint. llama-server serves it as /v1/systemone (b11483+ for
+      d1-3B, b11960+ for d1-2B); Splash also answers it and needs router_model.
+  router_model:
+    type: str
+    default: ""
+    description: Model id for endpoints that serve several models (Splash 422s without it).
+  router_threshold:
+    type: float
+    default: 0.5
+    description: >-
+      Gate on the chosen label's own probability (probabilities[choice]), never on
+      confidence — confidence summarises the distribution's concentration, so it
+      would move the operating point with the number of options.
+  router_api_key_file:
+    type: str
+    default: ""
+    description: >-
+      Dotenv file to read router_api_key_env from when the environment variable is
+      not set. Needed because the gateway process does not inherit the profile's
+      .env into os.environ (measured 2026-11-29: keylen=0 at load). Put the path to
+      the profile's .env here — the token stays in .env, never in plugin settings.
+  router_timeout_s:
+    type: float
+    default: 2.0
+    description: Per-request ceiling. A timeout is an abstention (no hint), not an error.
+
