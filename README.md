@@ -176,7 +176,8 @@ register(ctx)
         → キャッシュ済みプレフィックスを壊さない / ツールは絶対にブロックしない（fail-open）
 ```
 
-詳細は [docs/d1-router-measurement.md](docs/d1-router-measurement.md)。
+詳細な測定記録（機材名・プロファイル名を含むため非公開）は手元の `docs/d1-router-measurement.md` にある
+（`docs/` は `.gitignore` 済みで、リポジトリにも履歴にも含まれない）。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
