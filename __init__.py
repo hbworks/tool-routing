@@ -50,7 +50,9 @@ def register(ctx):
             name="delegate_parallel",
             toolset="tool_routing",
             schema=parallel.SCHEMA,
-            handler=lambda args=None, parent_agent=None, **_: parallel.run(args, parent_agent=parent_agent),
+            # run_text, not run: the host rejects a dict result for plugin tools.
+            handler=lambda args=None, parent_agent=None, **_: parallel.run_text(
+                args, parent_agent=parent_agent),
         )
         logger.info("tool-routing: registered delegate_parallel (toolset=tool_routing)")
         # The hint tells the agent to call this tool through tool_call. Without the tool

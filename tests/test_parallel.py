@@ -1,5 +1,6 @@
 """delegate_parallel: the schema carries the constraint prose could not."""
 
+import json
 import unittest
 
 import parallel
@@ -50,3 +51,23 @@ class RunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunTextTests(unittest.TestCase):
+    """A plugin tool handler must return str; a dict becomes a contract error."""
+
+    def test_a_dispatched_result_becomes_json_text(self):
+        payload = {"status": "dispatched", "count": 2}
+        text = parallel.run_text({"goal_a": "a", "goal_b": "b"}, parent_agent=object(),
+                                 delegate=lambda **_: payload)
+        self.assertIsInstance(text, str)
+        self.assertEqual(json.loads(text), payload)
+
+    def test_an_error_result_also_becomes_text(self):
+        text = parallel.run_text({"goal_a": "a"}, parent_agent=None)
+        self.assertIsInstance(text, str)
+        self.assertIn("error", json.loads(text))
+
+    def test_no_agent_context_is_reported_not_raised(self):
+        text = parallel.run_text({"goal_a": "a", "goal_b": "b"})
+        self.assertIn("needs an agent context", text)

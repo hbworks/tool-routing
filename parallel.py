@@ -9,6 +9,7 @@ constraint lives in the argument shape instead of in an instruction.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Optional
 
 SCHEMA = {
@@ -74,3 +75,22 @@ def run(
         return delegate(tasks=tasks, parent_agent=parent_agent)
     except Exception as error:  # noqa: BLE001 - surfaced to the model as a tool error
         return {"error": f"delegate_parallel failed: {type(error).__name__}: {error}"}
+
+
+def run_text(args: Optional[dict[str, Any]], *, parent_agent: Any = None,
+             delegate: Optional[Callable[..., Any]] = None) -> str:
+    """``run()`` adapted to the tool-result contract: a handler must return ``str``.
+
+    Core's ``_normalize_handler_result`` accepts a string or the multimodal envelope
+    and turns anything else into
+    ``{"error": "Tool handler returned unsupported result type: dict"}`` — which is
+    what the model saw on both machines until 2026-11-30. The dict stays the testable
+    return value; the JSON string is only the boundary.
+    """
+    result = run(args, parent_agent=parent_agent, delegate=delegate)
+    if isinstance(result, str):
+        return result
+    try:
+        return json.dumps(result, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(result)
