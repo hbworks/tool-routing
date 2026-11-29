@@ -100,6 +100,18 @@ hermes config set plugins.entries.tool-routing.settings.text_file '~/prompt/tool
 
 ## インストールと有効化
 
+`devkit` の `hp` を使うと1行（symlink → enable → 設定まで）。
+
+```bash
+hp install tool-routing -p <profile> --enable \
+    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.7
+hp status -p <profile>         # link 先と enabled/disabled を確認
+hp reload tool-routing -p <profile>   # フックのコードを変えたとき
+hp logs tool-routing -p <profile>     # 起動時のログ（loaded ... key=set など）
+```
+
+`hp` を使わない場合の手順:
+
 ```bash
 ln -s ~/Dev/git/hermes-plugins/tool-routing ~/.hermes/profiles/<profile>/plugins/tool-routing
 hermes -p <profile> plugins enable tool-routing --no-allow-tool-override
@@ -113,8 +125,8 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・24件）
-PYTHONPATH=~/.hermes/hermes-agent ~/.hermes/hermes-agent/venv/bin/python -m unittest discover -s tests -v
+# 1. 単体（依存なし・56件。hp が venv と PYTHONPATH を面倒みる）
+hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
 hermes plugins validate ~/Dev/git/hermes-plugins/tool-routing
