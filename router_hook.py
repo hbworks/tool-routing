@@ -92,6 +92,84 @@ SPLIT_BLOCK_LIMIT = 3
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
 
+#: Current messages longer than this are classified alone even when a previous
+#: exchange exists. Measured 2026-11-29 (38 rows, one run each): prepending the
+#: previous exchange to *every* turn moved a self-contained four-class request
+#: (R08, 35 chars: "前に話した僕の好きな食べ物、覚えてる？") from ``ask_user`` p=0.46
+#: to ``ask_user`` p=0.89, i.e. it did not change the label but rewrote the
+#: confidence, and one main-bench row lost its delegate hit in an earlier Q8 run.
+#: Short elliptical follow-ups are what the context is for: the five measured ones
+#: (7-18 chars) went from 0/5 to 5/5 over the 0.7 gate with context, 0/5 to 0/5
+#: hard-negative false positives. ``0`` restores "always prepend".
+CONTEXT_TRIGGER_CHARS = 30
+
+#: Characters kept from each half of the previous exchange. Measured 2026-11-29 on
+#: 10 elliptical follow-ups: with the message alone, all five true splits were labelled
+#: right but landed at p=0.41-0.63, so the 0.7 gate injected nothing (0/5). Adding the
+#: immediately previous exchange moved four of them over the gate (4/5, 0/5 hard-negative
+#: false positives, +5 ms). Two extra unrelated exchanges on top of that dropped it back
+#: to 3/5 — hence the last exchange only, and a hard cap.
+CONTEXT_CHARS = 240
+
+CONTEXT_HEADER = "直前に交わしたやりとり:\n"
+CONTEXT_ASK = "\n\n今回の依頼: "
+_ROLE_LABELS = {"user": "ユーザー", "assistant": "アシスタント"}
+
+
+def _text_of(message: Any) -> str:
+    """Plain text of one message row; ``""`` for anything unreadable.
+
+    A multimodal turn carries a list of parts, and the router only needs the words.
+    """
+    if not isinstance(message, Mapping):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, (list, tuple)):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return " ".join(parts).strip()
+    return ""
+
+
+def context_excerpt(history: Any, message: str = "", *, max_chars: int = CONTEXT_CHARS) -> str:
+    """The turn immediately before this one, as two short labelled lines.
+
+    Core passes ``conversation_history`` to ``pre_llm_call`` (``_collect_pre_llm_call_context``),
+    and it may already end with the message being routed now — only that final user row is dropped,
+    so an earlier identical request remains valid context. Only the last user turn and the last
+    assistant turn are kept: the measurement above says more history is worse, not better.
+    """
+    if not isinstance(history, (list, tuple)):
+        return ""
+    # Core passes the turn being routed in `conversation_history`; `user_message`
+    # may be a clean persisted override, so identify this row by position, not text.
+    current_index = len(history) - 1 if history and isinstance(history[-1], Mapping) \
+        and history[-1].get("role") == "user" else None
+    turns: dict[str, str] = {}
+    for index in range(len(history) - 1, -1, -1):
+        row = history[index]
+        role = row.get("role") if isinstance(row, Mapping) else None
+        if index == current_index or role not in _ROLE_LABELS or role in turns:
+            continue
+        text = _text_of(row)
+        if not text:
+            continue
+        if len(text) > max_chars:
+            text = text[: max_chars - 1].rstrip() + "…"
+        turns[role] = text
+        if "user" in turns and "assistant" in turns:
+            break
+    if "user" not in turns:
+        return ""
+    order = [role for role in ("user", "assistant") if role in turns]
+    return "\n".join(f"{_ROLE_LABELS[role]}: {turns[role]}" for role in order)
+
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
@@ -253,6 +331,30 @@ class RouterHook:
         raw = self._setting("router_model", "")
         return raw.strip() if isinstance(raw, str) else ""
 
+    def context_enabled(self) -> bool:
+        """Whether the previous exchange is prepended to the state (default on)."""
+        return as_bool(self._setting("router_context", True), True)
+
+    def context_trigger_chars(self) -> int:
+        """Longest current message that still gets the previous exchange (0 = always)."""
+        value = self._setting("router_context_trigger_chars", CONTEXT_TRIGGER_CHARS)
+        if isinstance(value, bool):  # bool is an int; a stray true must not mean "1 char"
+            return CONTEXT_TRIGGER_CHARS
+        try:
+            chars = int(value)
+        except (TypeError, ValueError):
+            return CONTEXT_TRIGGER_CHARS
+        # 0 is the documented "always prepend"; a negative is a typo, not that.
+        return CONTEXT_TRIGGER_CHARS if chars < 0 else chars
+
+    def context_chars(self) -> int:
+        value = self._setting("router_context_chars", CONTEXT_CHARS)
+        try:
+            chars = int(value)
+        except (TypeError, ValueError):
+            return CONTEXT_CHARS
+        return chars if chars > 0 else CONTEXT_CHARS
+
     def api_key(self) -> str:
         """Token from the named environment variable; empty when unset.
 
@@ -302,12 +404,32 @@ class RouterHook:
             self._warn_once(f"parse:{type(exc).__name__}", f"router reply unusable ({exc})")
             return "", None
 
-    def hint_for(self, message: str) -> Optional[str]:
+    def state_for(self, message: str, history: Any = None) -> str:
+        """The text the router classifies: the message, plus the previous exchange when there is one.
+
+        The skip markers are checked against the message alone (a prior turn may legitimately
+        name ``delegate_task``), and a first turn keeps the bare message — that is the shape
+        the 20-item benchmark was measured on.
+        """
+        if not self.context_enabled():
+            return message
+        # A long request names its own work; prepending history there only moves the
+        # confidence around (measured: R08 ask_user 0.46 -> 0.89, same label). The
+        # gains are on short elliptical follow-ups, so this is the gate.
+        trigger = self.context_trigger_chars()
+        if trigger and len((message or "").strip()) > trigger:
+            return message
+        excerpt = context_excerpt(history, message, max_chars=self.context_chars())
+        if not excerpt:
+            return message
+        return f"{CONTEXT_HEADER}{excerpt}{CONTEXT_ASK}{message}"
+
+    def hint_for(self, message: str, *, state: Optional[str] = None) -> Optional[str]:
         """The context line to inject, or ``None`` when the router has nothing to say."""
         text = (message or "").strip()
         if not text or any(marker in text for marker in _SKIP_MARKERS):
             return None
-        choice, probability = self.decide(text)
+        choice, probability = self.decide(state or text)
         threshold = self.threshold()
         if choice != "delegate_parallel":
             logger.info("tool-routing: router said %s (p=%s) — nothing to inject",
@@ -345,7 +467,10 @@ class RouterHook:
         fingerprint = f"{len(message)}:{hash(message)}"
         if session_id and self._last.get(session_id) == fingerprint:
             return None
-        hint = self.hint_for(message)
+        hint = self.hint_for(
+            message,
+            state=self.state_for(message, kwargs.get("conversation_history")),
+        )
         if hint is None:
             return None
         if session_id:

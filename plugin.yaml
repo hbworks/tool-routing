@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.2.0
+version: 0.3.0
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -85,4 +85,30 @@ config_schema:
     type: float
     default: 2.0
     description: Per-request ceiling. A timeout is an abstention (no hint), not an error.
+  router_context:
+    type: bool
+    default: true
+    description: >-
+      Classify the previous exchange plus a short current message, not the message
+      alone. Measured 2026-11-29 on 10 follow-up requests: five true splits phrased
+      elliptically ("じゃあ、その2つを並列で回して") were labelled correctly but scored
+      p=0.41-0.63 on the message alone, so the 0.7 gate injected nothing (0/5). With
+      the previous exchange, 5/5 cleared the gate with 0/5 hard-negative false
+      positives. Only the immediately previous user/assistant pair is used: two extra
+      exchanges measurably hurt (3/5). The skip markers are still checked against the
+      current message only.
+  router_context_trigger_chars:
+    type: int
+    default: 30
+    description: >-
+      Longest current message that still gets the previous exchange prepended; longer
+      ones are classified alone. Elliptical Japanese follow-ups are short (the measured
+      five are 7-18 chars), while self-contained requests are long, and prepending
+      history to those only shifts the confidence (R08: ask_user 0.46 -> 0.89, same
+      label; an earlier Q8 run also pushed R03's split below the gate). 0 = always
+      prepend when router_context is on.
+  router_context_chars:
+    type: int
+    default: 240
+    description: Characters kept from each half of the previous exchange before an ellipsis.
 

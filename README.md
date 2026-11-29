@@ -38,6 +38,9 @@ Tool routing rules. Apply them before choosing a tool.
   ユーザーが「delegate_task で2つに分けて」とツール名を指定するのが現実的な運用
 - **停止規律（同一エラーでのリトライ継続）は動かない。** プロンプトでは制御できないので
   `tool-loop-guard` と `agent.max_turns` の担当
+- **言い換えの並列指示は取りこぼす。** 「それぞれ別の担当にリファクタリングさせて」「それぞれ別々に要約して」のように
+  「並列」「2つに分けて」を含まない依頼は `ask_user` 寄りに転び、p=.41–.44 でゲートに届かない（2026-11-29、12件の対抗セット）。
+  明示語のある依頼（「2つに分けて」「別のエージェントに」）は安定して .70–.95
 - **ルールは足し算にならない。** 節を後ろに足すと前の節の効果が消えた（実測: bridge 節の後ろに委譲節を足したら
   A7 が FAIL に戻った）。だからこのプラグインも**1節に収める**設計で、設定で節を増やす使い方は想定していない
 
@@ -151,6 +154,15 @@ in-process で `render_system_prompt_sections()` を叩く検証は、`plugins.i
 プロファイルでは**ホスト子プロセスの interpreter が噛む**ため `python -c` では再現できない
 （`ModuleNotFoundError: ruamel`）。だから検証は CLI 経由に統一している。
 
+ルーターの判断精度は、実エンドポイントに対して同じ行で測り直せる（`tests/items/` のフォローアップ
+10件＋任意で model-bench の main/hard-negative）。`--trigger 0` が旧来の常時前置。
+
+```bash
+python3 tests/measure_router.py --url http://127.0.0.1:8080/v1/systemone \
+  --main ~/Dev/git/hermes-plugins/model-bench/arms/router-ja-20.json \
+  --hardneg ~/Dev/git/hermes-plugins/model-bench/arms/router-ja-hardneg.json
+```
+
 配置の効きは**実セッションでしか分からない**。導入後は次の2つを1往復ずつ確認する。
 
 1. `mcp__` ツール名と引数を明示した依頼 → `tool_call` を直接呼ぶか
@@ -168,10 +180,16 @@ A3（「2つに分けて並列で」）は節では直らない（上記）。�
 ローカルの判断専用モデル（Liquid d1-3B、`/v1/systemone`）に毎ターン1問だけ聞き、
 `delegate_parallel` かつ確率が閾値以上のときだけ、**英語1段落をユーザーメッセージに追記**する。
 
+直近1往復（ユーザー・アシスタントを各240字まで）を分類 state に加えると、省略型フォローアップの delegate hit が `t=0.7` で 0/5 から **5/5** へ改善（hard-negative FP 0/5）。2往復では3/5に下がったため、直近1往復に限定する。
+
+ただし**全ターンに前置してはいけない**。長い自己完結の依頼ではラベルが変わらず確信度だけ動き（R08 `ask_user` p=.46→.89）、先行の Q8 測定では R03 の split が閾値割れした。そこで `router_context_trigger_chars`（既定 **30字**）を追加し、**短い依頼のときだけ**前置する。同一38行の再測定では main 19/20・delegate 5/5、follow-up 9/10・delegate 5/5、hard-negative 誤注入 0 で、常時前置（main 18/20）より厳密に良い。測定は各条件1回・n=10 で、実セッションへの一般化は未確立。再現は `tests/measure_router.py`。
+
+Q8_0 再測定では `router-ja-20` と `router-ja-hardneg` を各3回実行し、各回同じ出力だった。hard-negative H8 は `delegate_parallel` を選ぶが p=.664 で閾値0.7未満。buddy の `router_url` は Q8 endpoint (`http://127.0.0.1:8080/v1/systemone`) に設定済みだが、この切替後の buddy 実セッションでの注入確認は未完了。ローカル実測の詳細は gitignore 対象 `docs/d1-router-measurement.md` に記載。
+
 そのターンだけ `pre_tool_call` が**分割を強制**する（`route` を切り替える2つ目の口）:
 
 - ルーターが `delegate_parallel` と判定したターンに限り、`delegate_task` の `tasks` が
-  **2件の配列**でなければ **最大3回まで block** し、正しい引数の形をそのまま返す
+  **2件以上の配列**でなければ **最大3回まで block** し、正しい引数の形をそのまま返す
 - block は `(session_id, turn_id)` 単位。**次のターンには効かない**（ターンが変われば失効）
 - `tasks` を JSON 文字列で送る癖があるため（実測 5回中4回）、文言に
   `"tasks": [{"goal": …}, {"goal": …}]` をそのまま載せる
@@ -182,11 +200,13 @@ register(ctx)
   └─ ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)
         settings.router_enabled が true のときだけ動く（既定 false）
         戻り値 {"context": "..."} = システムプロンプトではなくユーザーメッセージ側に付く
-        → キャッシュ済みプレフィックスを壊さない / ツールは絶対にブロックしない（fail-open）
+        → キャッシュ済みプレフィックスを壊さない / router 呼び出し失敗時は何もしない（fail-open）
+  └─ ctx.register_hook("pre_tool_call", hook.on_pre_tool_call)
+        router_enabled が true で、router がそのターンを delegate_parallel と判定した場合のみ
+        delegate_task の tasks が2件未満のとき block（最大3回まで）
 ```
 
-詳細な測定記録（機材名・プロファイル名を含むため非公開）は手元の `docs/d1-router-measurement.md` にある
-（`docs/` は `.gitignore` 済みで、リポジトリにも履歴にも含まれない）。
+- 詳細は `docs/d1-router-measurement.md`（`.gitignore` 済み・ローカル記録）を参照。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
@@ -194,9 +214,12 @@ register(ctx)
 | `router_url` | `http://127.0.0.1:8080/v1/systemone` | LM Studio は `http://127.0.0.1:1234/v1/systemone` |
 | `router_model` | `""` | 複数モデルを載せるサーバでは必須（LM Studio / Splash） |
 | `router_api_key_env` | `LM_API_KEY` | トークンの環境変数名 |
-| `router_api_key_file` | `""` | **gateway は profile の .env を os.environ に持たない**ので、その .env のパスを指す |
+| `router_api_key_file` | `""` | 環境変数が未設定の場合に読む dotenv ファイルを明示（未指定なら profile の `.env`、次に `~/.hermes/.env`） |
 | `router_threshold` | 0.5 | `probabilities[choice]` に対する閾値。**0.7 推奨**（0.5 では hard negative を誤爆） |
 | `router_timeout_s` | 2.0 | タイムアウトは「何もしない」であってエラーではない |
+| `router_context` | true | 直前のユーザー依頼・アシスタント応答を分類 state に加える。false なら今回の依頼文だけを分類 |
+| `router_context_trigger_chars` | 30 | **この字数以下の依頼だけ**前置する。0 は常時前置（旧挙動） |
+| `router_context_chars` | 240 | 直前の各メッセージから分類 state に含める文字数。超過分は末尾を省略 |
 
 **落とし穴（実測）**
 

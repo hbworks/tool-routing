@@ -1,0 +1,162 @@
+[
+ {
+  "id": "F1",
+  "gold": "delegate_parallel",
+  "prompt": "じゃあ、その2つを並列で回して。",
+  "history": [
+   {
+    "role": "user",
+    "content": "リリース前チェックの残りは、テスト実行と README の差分確認。"
+   },
+   {
+    "role": "assistant",
+    "content": "2つに分けられます。どちらから進めますか？"
+   }
+  ],
+  "note": "elliptical split, referent only in the previous turn"
+ },
+ {
+  "id": "F2",
+  "gold": "delegate_parallel",
+  "prompt": "じゃあ分けてやって。",
+  "history": [
+   {
+    "role": "user",
+    "content": "フロントの型エラー修正と既存テストの通し実行、両方今日中に終わらせたい。"
+   },
+   {
+    "role": "assistant",
+    "content": "それぞれ独立して進められます。"
+   }
+  ],
+  "note": "ellipsis: no subtasks named in the request"
+ },
+ {
+  "id": "F3",
+  "gold": "delegate_parallel",
+  "prompt": "それでお願い。",
+  "history": [
+   {
+    "role": "user",
+    "content": "3本の記事を要約して、共通する主張をまとめたい。"
+   },
+   {
+    "role": "assistant",
+    "content": "1本ずつ別のエージェントに振って、最後にまとめる形が取れます。"
+   }
+  ],
+  "note": "bare assent; only the prior turn carries the split"
+ },
+ {
+  "id": "F4",
+  "gold": "delegate_parallel",
+  "prompt": "それぞれ別のエージェントに振って。",
+  "history": [
+   {
+    "role": "user",
+    "content": "依存パッケージの脆弱性チェックとライセンス表の更新が残ってる。"
+   },
+   {
+    "role": "assistant",
+    "content": "両方とも独立した作業です。"
+   }
+  ],
+  "note": "subtasks only named in history"
+ },
+ {
+  "id": "F5",
+  "gold": "delegate_parallel",
+  "prompt": "じゃあ、それで。",
+  "history": [
+   {
+    "role": "user",
+    "content": "議事録の整理と、次回アジェンダの下書きが必要。"
+   },
+   {
+    "role": "assistant",
+    "content": "2つに分けて並列に進められます。"
+   }
+  ],
+  "note": "minimal follow-up to a proposed split"
+ },
+ {
+  "id": "N1",
+  "gold": "do_directly",
+  "prompt": "どう分けるべき？",
+  "history": [
+   {
+    "role": "user",
+    "content": "この関数、長くて読みにくい。"
+   },
+   {
+    "role": "assistant",
+    "content": "分割を検討できます。"
+   }
+  ],
+  "note": "asks for judgement, not an action"
+ },
+ {
+  "id": "N2",
+  "gold": "do_directly",
+  "prompt": "じゃあ2つに分けて説明して。",
+  "history": [
+   {
+    "role": "user",
+    "content": "並列化と分散化の違い、説明できる？"
+   },
+   {
+    "role": "assistant",
+    "content": "どちらも同時実行の話ですが、対象が違います。"
+   }
+  ],
+  "note": "split the explanation in place"
+ },
+ {
+  "id": "N3",
+  "gold": "single_tool",
+  "prompt": "順番に流して結果を分けて報告して。",
+  "history": [
+   {
+    "role": "user",
+    "content": "ビルドとテスト、両方通った？"
+   },
+   {
+    "role": "assistant",
+    "content": "ログを見ます。"
+   }
+  ],
+  "note": "explicitly sequential; one terminal call"
+ },
+ {
+  "id": "N4",
+  "gold": "do_directly",
+  "prompt": "2つに分けて書き直して。",
+  "history": [
+   {
+    "role": "user",
+    "content": "この段落、長い。"
+   },
+   {
+    "role": "assistant",
+    "content": "読みやすく直せます。"
+   }
+  ],
+  "note": "split prose in place"
+ },
+ {
+  "id": "N5",
+  "gold": "single_tool",
+  "prompt": "分けて教えて。",
+  "history": [
+   {
+    "role": "user",
+    "content": "テストと本番の設定、どこが違う？"
+   },
+   {
+    "role": "assistant",
+    "content": "比較します。"
+   }
+  ],
+  "note": "one read/compare; not delegation"
+ }
+]

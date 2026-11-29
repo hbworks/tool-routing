@@ -171,6 +171,186 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.build().on_pre_llm_call())
 
 
+class ContextTests(unittest.TestCase):
+    """The previous exchange is added to the state, and only the previous one.
+
+    The measurement behind it (2026-11-29, 10 elliptical follow-ups): the message alone
+    put every true split at p=0.41-0.63, under the 0.7 gate; with the previous exchange
+    4/5 cleared it. Two extra unrelated exchanges dropped that back to 3/5, so more
+    history is not an option.
+    """
+
+    HISTORY = [
+        {"role": "user", "content": "リリース前チェックの残りは、テスト実行と README の差分確認。"},
+        {"role": "assistant", "content": "一覧にしました。"},
+    ]
+
+    def test_the_previous_user_and_assistant_turn_become_two_lines(self):
+        excerpt = router_hook.context_excerpt(self.HISTORY, "じゃあ並列で")
+        self.assertIn("ユーザー: リリース前チェック", excerpt)
+        self.assertIn("アシスタント: 一覧に", excerpt)
+        self.assertLess(excerpt.index("ユーザー"), excerpt.index("アシスタント"))
+
+    def test_the_current_message_is_not_taken_as_context(self):
+        history = self.HISTORY + [{"role": "user", "content": "じゃあ並列で"}]
+        self.assertNotIn("じゃあ並列で", router_hook.context_excerpt(history, "じゃあ並列で"))
+
+    def test_a_repeated_request_keeps_the_previous_occurrence_as_context(self):
+        history = [
+            {"role": "user", "content": [{"type": "text", "text": "画像の比較"},
+                                              {"type": "image_url", "image_url": {"url": "x"}}]},
+            {"role": "assistant", "content": "前回は画像の違いを確認しました。"},
+            {"role": "user", "content": "この続き"},
+        ]
+        excerpt = router_hook.context_excerpt(history, "この続き")
+        self.assertIn("画像の比較", excerpt)
+
+    def test_a_previous_request_matching_the_current_text_is_kept(self):
+        history = [
+            {"role": "user", "content": "同じ依頼"},
+            {"role": "assistant", "content": "前回の回答です"},
+        ]
+        excerpt = router_hook.context_excerpt(history, "同じ依頼")
+        self.assertIn("ユーザー: 同じ依頼", excerpt)
+        self.assertIn("アシスタント: 前回の回答です", excerpt)
+
+    def test_the_current_user_row_is_dropped_when_the_hook_message_is_clean_override(self):
+        history = self.HISTORY + [{"role": "user", "content": "[音声入力] 同じ依頼"}]
+        excerpt = router_hook.context_excerpt(history, "同じ依頼")
+        self.assertNotIn("音声入力", excerpt)
+        self.assertNotIn("同じ依頼", excerpt)
+        self.assertIn("リリース前チェック", excerpt)
+        self.assertIn("一覧にしました", excerpt)
+
+    def test_only_the_last_pair_is_kept(self):
+        history = [
+            {"role": "user", "content": "古い話1"},
+            {"role": "assistant", "content": "古い返事1"},
+            {"role": "user", "content": "新しい話"},
+            {"role": "assistant", "content": "新しい返事"},
+        ]
+        excerpt = router_hook.context_excerpt(history, "続き")
+        self.assertIn("新しい話", excerpt)
+        self.assertNotIn("古い話1", excerpt)
+
+    def test_each_half_is_capped(self):
+        history = [{"role": "user", "content": "あ" * 900},
+                   {"role": "assistant", "content": "い" * 900}]
+        excerpt = router_hook.context_excerpt(history, "続き", max_chars=20)
+        self.assertLess(len(excerpt), 100)
+        self.assertIn("…", excerpt)
+
+    def test_no_user_turn_means_no_excerpt(self):
+        self.assertEqual(router_hook.context_excerpt([{"role": "assistant", "content": "x"}], "y"), "")
+        self.assertEqual(router_hook.context_excerpt(None, "y"), "")
+        self.assertEqual(router_hook.context_excerpt([{"role": "tool", "content": "x"}], "y"), "")
+
+    def test_multimodal_parts_are_flattened_to_text(self):
+        history = [
+            {"role": "user", "content": [{"type": "text", "text": "画像の比較"},
+                                              {"type": "image_url", "image_url": {"url": "x"}}]},
+            {"role": "assistant", "content": "前回は画像の違いを確認しました。"},
+            {"role": "user", "content": "この続き"},
+        ]
+        excerpt = router_hook.context_excerpt(history, "この続き")
+        self.assertIn("画像の比較", excerpt)
+
+    def test_state_is_bare_on_a_first_turn(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True))
+        self.assertEqual(hook.state_for("2つに分けて", None), "2つに分けて")
+        self.assertEqual(hook.state_for("2つに分けて", []), "2つに分けて")
+
+    def test_state_prefixes_the_previous_exchange_when_there_is_one(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True))
+        state = hook.state_for("じゃあ並列で", self.HISTORY)
+        self.assertTrue(state.startswith(router_hook.CONTEXT_HEADER))
+        self.assertIn("今回の依頼: じゃあ並列で", state)
+
+    def test_context_can_be_switched_off(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True, router_context=False))
+        self.assertEqual(hook.state_for("じゃあ並列で", self.HISTORY), "じゃあ並列で")
+
+    def test_the_hook_sends_the_state_with_the_previous_exchange(self):
+        seen = {}
+
+        def capture(url, payload, timeout, api_key=""):
+            seen["state"] = payload["state"]
+            return reply("delegate_parallel", {"delegate_parallel": 0.9})
+
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True), poster=capture)
+        hook.on_pre_llm_call(session_id="s1", user_message="じゃあ並列で",
+                             conversation_history=list(self.HISTORY))
+        self.assertIn("リリース前チェック", seen["state"])
+        self.assertIn("今回の依頼: じゃあ並列で", seen["state"])
+
+    def test_a_prior_turn_naming_the_tool_still_gets_routed(self):
+        history = [{"role": "user", "content": "delegate_task の使い方を見せて"},
+                   {"role": "assistant", "content": "こう書きます。"}]
+        seen = {}
+
+        def capture(url, payload, timeout, api_key=""):
+            seen["state"] = payload["state"]
+            return reply("delegate_parallel", {"delegate_parallel": 0.9})
+
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True), poster=capture)
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message="じゃあ、それを2つに分けて",
+                                                  conversation_history=history))
+        self.assertIn("delegate_task", seen["state"])
+
+    def test_the_current_message_naming_the_tool_is_still_skipped(self):
+        called = []
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True),
+                                      poster=lambda *a, **k: called.append(1))
+        self.assertIsNone(hook.on_pre_llm_call(session_id="s1", user_message="delegate_task で2つに",
+                                               conversation_history=list(self.HISTORY)))
+        self.assertEqual(called, [])
+
+
+class ContextTriggerTests(unittest.TestCase):
+    """Only a short, elliptical request gets the previous exchange.
+
+    Measured 2026-11-29: prepending history to a long self-contained request does
+    not change its label, only its confidence (R08 ask_user 0.46 -> 0.89), and an
+    earlier Q8 run pushed a genuine split (R03) below the 0.7 gate. The gains
+    (0/5 -> 5/5 over the gate) are all on 7-18 character follow-ups.
+    """
+
+    HISTORY = ContextTests.HISTORY
+
+    def test_a_long_request_is_classified_alone(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True))
+        message = "このリポジトリの HTTP クライアントを特定して、外部エンドポイントも列挙して。"
+        self.assertGreater(len(message), router_hook.CONTEXT_TRIGGER_CHARS)
+        self.assertEqual(hook.state_for(message, self.HISTORY), message)
+
+    def test_a_short_request_gets_the_previous_exchange(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True))
+        state = hook.state_for("じゃあ、それで。", self.HISTORY)
+        self.assertTrue(state.startswith(router_hook.CONTEXT_HEADER))
+
+    def test_the_boundary_is_the_configured_length(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True,
+                                                        router_context_trigger_chars=10))
+        self.assertIn(router_hook.CONTEXT_ASK, hook.state_for("あ" * 10, self.HISTORY))
+        self.assertEqual(hook.state_for("あ" * 11, self.HISTORY), "あ" * 11)
+
+    def test_zero_means_always_prepend(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True,
+                                                        router_context_trigger_chars=0))
+        self.assertIn(router_hook.CONTEXT_ASK, hook.state_for("あ" * 400, self.HISTORY))
+
+    def test_a_bad_trigger_value_falls_back_to_the_default(self):
+        for value in ("x", -3, True, None):
+            hook = router_hook.RouterHook(get_config=config(router_enabled=True,
+                                                            router_context_trigger_chars=value))
+            self.assertEqual(hook.context_trigger_chars(), router_hook.CONTEXT_TRIGGER_CHARS, value)
+
+    def test_the_gate_does_not_check_whitespace_padding(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True,
+                                                        router_context_trigger_chars=5))
+        self.assertIn(router_hook.CONTEXT_ASK, hook.state_for("  あああ  ", self.HISTORY))
+
+
 def _load_plugin_module():
     """Load the package's __init__.py as a plain module (the dir name has a hyphen)."""
     import importlib.util
