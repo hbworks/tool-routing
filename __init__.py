@@ -21,10 +21,13 @@ def register(ctx):
     logger.info("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
                 __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
                 "set" if _probe.api_key() else "MISSING")
+    if _probe.enabled() and not _probe.api_key():
+        # WARNING, not INFO: a missing token makes every router call 401 and the hook
+        # fail open silently. This is the line that would have saved a session.
+        logger.warning("tool-routing: router is enabled but no bearer token resolved; "
+                       "set plugins.entries.tool-routing.settings.router_api_key_file "
+                       "to the profile's .env (the gateway does not inherit it)")
     getter = getattr(ctx, "get_config", None)
-    # Independent of the section: the hint names core's own ``delegate_task``, so it
-    # stays valid even when the section (and with it our delegate_parallel) is off.
-    router_hook.register(ctx)
     source = PromptSection(get_config=getter if callable(getter) else None)
     if not source.enabled():
         logger.info(
@@ -50,8 +53,13 @@ def register(ctx):
             handler=lambda args=None, parent_agent=None, **_: parallel.run(args, parent_agent=parent_agent),
         )
         logger.info("tool-routing: registered delegate_parallel (toolset=tool_routing)")
+        # The hint tells the agent to call this tool through tool_call. Without the tool
+        # registered (section disabled, name collision, core API change) the injection
+        # would point at something that does not exist, so the hook follows the tool.
+        router_hook.register(ctx)
     except Exception as error:  # noqa: BLE001 - never break plugin load over one tool
-        logger.warning("tool-routing: could not register delegate_parallel (%s: %s)", type(error).__name__, error)
+        logger.warning("tool-routing: could not register delegate_parallel (%s: %s); "
+                       "router hook stays off", type(error).__name__, error)
 
 
 __all__ = ["register"]

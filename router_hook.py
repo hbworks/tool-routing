@@ -293,7 +293,13 @@ class RouterHook:
             return None
         if probability is None or probability < self.threshold():
             return None
-        return HINT.format(prob=probability)
+        try:
+            return HINT.format(prob=probability)
+        except (KeyError, IndexError, ValueError) as exc:
+            # A stray brace in HINT would otherwise raise on every turn; the hook is
+            # fail-open, so say it once and inject nothing.
+            self._warn_once(f"hint:{type(exc).__name__}", f"hint template unusable ({exc})")
+            return None
 
     # ------------------------------------------------------------------ hook
 

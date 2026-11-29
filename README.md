@@ -176,13 +176,7 @@ register(ctx)
         → キャッシュ済みプレフィックスを壊さない / ツールは絶対にブロックしない（fail-open）
 ```
 
-実測（Mac mini M6 32GB、20件の日本語依頼）: d1-3B-Q8 19/20・delegate 5/5・誤検出 0/15。
-A3 の測定は **0/3（ヒント無し）→ 6/6（ヒント有り）**。
-
-ヒントの宛先は **`tool_call` 経由の `delegate_parallel`**（`goal_a`/`goal_b` が両方 required）にする。
-`delegate_task` に向けると `tasks` 1件で呼ばれ続けて落ちる（実測 2/6、失敗3件が tasks=1）。
-**散文で「2件にしろ」と書くより、必要引数が2つあるツールに渡す方が効く**。
-詳細は `model-bench/docs/d1-router-measurement.md`。
+詳細は [docs/d1-router-measurement.md](docs/d1-router-measurement.md)。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|

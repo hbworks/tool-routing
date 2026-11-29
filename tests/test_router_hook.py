@@ -170,6 +170,101 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.build().on_pre_llm_call())
 
 
+def _load_plugin_module():
+    """Load the package's __init__.py as a plain module (the dir name has a hyphen)."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "__init__.py"
+    spec = importlib.util.spec_from_file_location("tool_routing_plugin_init", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PackageRegistrationTests(unittest.TestCase):
+    """The router hook is only armed when delegate_parallel actually registered.
+
+    The hint names that tool; if the tool is missing (section disabled, name
+    collision, core API change) the injection would point at nothing.
+    """
+
+    class Ctx:
+        def __init__(self, fail_tool=False):
+            self.calls = []
+            self.fail_tool = fail_tool
+
+        def get_config(self, key, default=None):
+            return {"enabled": True, "router_enabled": True, "router_url": "http://x",
+                    "router_model": "m", "router_threshold": 0.7,
+                    "router_api_key_env": "", "router_api_key_file": ""}.get(key, default)
+
+        def register_system_prompt_section(self, *args, **kwargs):
+            self.calls.append(("section", args[0]))
+
+        def register_tool(self, **kwargs):
+            self.calls.append(("tool", kwargs.get("name")))
+            if self.fail_tool:
+                raise RuntimeError("name collision")
+
+        def register_hook(self, name, callback, **kwargs):
+            self.calls.append(("hook", name))
+
+    def test_hook_is_registered_after_the_tool(self):
+        ctx = self.Ctx()
+        _load_plugin_module().register(ctx)
+        kinds = [kind for kind, _ in ctx.calls]
+        self.assertIn(("tool", "delegate_parallel"), ctx.calls)
+        self.assertIn(("hook", "pre_llm_call"), ctx.calls)
+        self.assertLess(kinds.index("tool"), kinds.index("hook"))
+
+    def test_a_failed_tool_registration_leaves_the_hook_off(self):
+        ctx = self.Ctx(fail_tool=True)
+        _load_plugin_module().register(ctx)
+        self.assertNotIn(("hook", "pre_llm_call"), ctx.calls)
+
+
+class HintTemplateTests(unittest.TestCase):
+    def test_a_broken_template_injects_nothing_instead_of_raising(self):
+        hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        original = router_hook.HINT
+        router_hook.HINT = "bad {placeholder} {prob:.2f}"
+        try:
+            self.assertIsNone(hook.hint_for("2つに分けて並列で"))
+        finally:
+            router_hook.HINT = original
+
+
+class ApiKeyTests(unittest.TestCase):
+    def test_env_var_wins_over_the_file(self):
+        import os, tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as handle:
+            handle.write("LM_API_KEY=from-file\n")
+            path = handle.name
+        os.environ["D1_KEY_TEST"] = "from-env"
+        try:
+            hook = router_hook.RouterHook(get_config=config(
+                router_api_key_env="D1_KEY_TEST", router_api_key_file=path))
+            self.assertEqual(hook.api_key(), "from-env")
+        finally:
+            os.environ.pop("D1_KEY_TEST", None)
+            os.unlink(path)
+
+    def test_file_fallback_accepts_export_and_quotes(self):
+        import tempfile, os
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as handle:
+            handle.write('# comment\nexport OTHER=x\nexport D1_KEY_TEST2="tok"\n')
+            path = handle.name
+        try:
+            hook = router_hook.RouterHook(get_config=config(
+                router_api_key_env="D1_KEY_TEST2", router_api_key_file=path))
+            self.assertEqual(hook.api_key(), "tok")
+        finally:
+            os.unlink(path)
+
+
 class RegisterTests(unittest.TestCase):
     def test_registers_the_pre_llm_call_hook(self):
         calls = []
