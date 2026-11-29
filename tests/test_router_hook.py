@@ -154,6 +154,20 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
         self.assertEqual(called, [])
 
+    def test_the_same_message_in_a_later_turn_is_routed_again(self):
+        # Measured 2026-11-30: keyed by the message alone, the second turn got no router
+        # call and no hint. The dedupe exists for a message that reaches the hook twice
+        # within one turn, so the turn has to be part of the key.
+        calls = []
+        hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": (
+                calls.append(payload["state"]) or reply("delegate_parallel", {"delegate_parallel": 0.9})))
+        message = "テストと README を2つに分けて並列で"
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", turn_id="t1", user_message=message))
+        self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", turn_id="t2", user_message=message))
+        self.assertEqual(len(calls), 2)
+
     def test_the_same_message_is_not_injected_twice_in_one_session(self):
         hook = self.build()
         self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message="2つに分けて"))
@@ -418,6 +432,29 @@ class HintTemplateTests(unittest.TestCase):
             self.assertIsNone(hook.hint_for("2つに分けて並列で"))
         finally:
             router_hook.HINT = original
+
+
+class ProbabilityValidationTests(unittest.TestCase):
+    """A local model may answer NaN / Infinity / 1.5; none of those is a probability."""
+
+    def hint_for(self, value):
+        # Pin the threshold: the gate under test is the default 0.7, not the test helper's.
+        hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True, router_threshold=0.7),
+            poster=lambda url, payload, timeout, api_key="": {
+                "answers": {"action": {"choice": "delegate_parallel",
+                                       "probabilities": {"delegate_parallel": value}}}})
+        return hook.hint_for("テストと README を2つに分けて並列で")
+
+    def test_abnormal_values_are_rejected(self):
+        for value in (float("nan"), float("inf"), float("-inf"), 1.5, -0.2):
+            self.assertIsNone(self.hint_for(value), value)
+
+    def test_the_boundaries_still_work(self):
+        self.assertIsNotNone(self.hint_for(0.7))
+        self.assertIsNotNone(self.hint_for(1.0))
+        self.assertIsNone(self.hint_for(0.69))
+        self.assertIsNone(self.hint_for(0.0))
 
 
 class ApiKeyTests(unittest.TestCase):

@@ -91,13 +91,14 @@ config_schema:
     default: true
     description: >-
       Classify the previous exchange plus a short current message, not the message
-      alone. Measured 2026-11-29 on 10 follow-up requests: five true splits phrased
-      elliptically ("じゃあ、その2つを並列で回して") were labelled correctly but scored
-      p=0.41-0.63 on the message alone, so the 0.7 gate injected nothing (0/5). With
-      the previous exchange, 5/5 cleared the gate with 0/5 hard-negative false
-      positives. Only the immediately previous user/assistant pair is used: two extra
-      exchanges measurably hurt (3/5). The skip markers are still checked against the
-      current message only.
+      alone. Measured on 10 follow-up requests: five true splits phrased elliptically
+      ("じゃあ、その2つを並列で回して") were labelled correctly but scored p=0.41-0.63 on
+      the message alone, so the 0.7 gate injected nothing (0/5). With the previous
+      exchange they clear the gate — 4/5 on 2026-11-29 and 5/5 in both confirmations on
+      2026-11-30 (Q8 on llama-server, Q4 on LM Studio, same fixture) — with 0/5
+      hard-negative false positives. n=10, so read it as 4-5/5. Only the immediately
+      previous user/assistant pair is used: two extra exchanges measurably hurt (3/5).
+      The skip markers are still checked against the current message only.
   router_context_trigger_chars:
     type: int
     default: 30

@@ -40,6 +40,7 @@ measured precision is 1.00 at that threshold, and the one the agent gets wrong.
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 from pathlib import Path
@@ -99,16 +100,17 @@ _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
 #: to ``ask_user`` p=0.89, i.e. it did not change the label but rewrote the
 #: confidence, and one main-bench row lost its delegate hit in an earlier Q8 run.
 #: Short elliptical follow-ups are what the context is for: the five measured ones
-#: (7-18 chars) went from 0/5 to 5/5 over the 0.7 gate with context, 0/5 to 0/5
+#: (7-18 chars) went from 0/5 to 4-5/5 over the 0.7 gate with context (n=10), 0/5 to 0/5
 #: hard-negative false positives. ``0`` restores "always prepend".
 CONTEXT_TRIGGER_CHARS = 30
 
-#: Characters kept from each half of the previous exchange. Measured 2026-11-29 on
-#: 10 elliptical follow-ups: with the message alone, all five true splits were labelled
-#: right but landed at p=0.41-0.63, so the 0.7 gate injected nothing (0/5). Adding the
-#: immediately previous exchange moved four of them over the gate (4/5, 0/5 hard-negative
-#: false positives, +5 ms). Two extra unrelated exchanges on top of that dropped it back
-#: to 3/5 — hence the last exchange only, and a hard cap.
+#: Characters kept from each half of the previous exchange. Measured on 10 elliptical
+#: follow-ups: with the message alone, all five true splits were labelled right but landed
+#: at p=0.41-0.63, so the 0.7 gate injected nothing (0/5). Adding the immediately previous
+#: exchange put them over the gate — 4/5 in the first run (2026-11-29) and 5/5 in both
+#: confirmations (2026-11-30: Q8 on llama-server, Q4 on LM Studio, same fixture) — with
+#: 0/5 hard-negative false positives and +5 ms. Two extra unrelated exchanges dropped it
+#: back to 3/5 — hence the last exchange only, and a hard cap. n=10, so quote it as 4-5/5.
 CONTEXT_CHARS = 240
 
 CONTEXT_HEADER = "直前に交わしたやりとり:\n"
@@ -267,6 +269,12 @@ def parse_decision(body: Any) -> tuple[str, Optional[float]]:
                 probability = float(value)
             except (TypeError, ValueError):
                 probability = None
+            else:
+                # A local model can answer with NaN, Infinity or 1.5. NaN compares False
+                # against the threshold, so an unguarded float lets it inject a hint;
+                # anything outside 0..1 is not a probability and is treated as unknown.
+                if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+                    probability = None
     return choice, probability
 
 
@@ -463,8 +471,11 @@ class RouterHook:
         if not isinstance(message, str):
             return None
         # One unpacked user message can reach this hook twice (retry, resume); the
-        # second injection would only repeat the same paragraph.
-        fingerprint = f"{len(message)}:{hash(message)}"
+        # second injection would only repeat the same paragraph. Scoped to the turn:
+        # keyed by the message alone, a user who repeats the same request in a later
+        # turn got no router call and no hint at all (measured 2026-11-30).
+        turn = self._turn_key(kwargs)
+        fingerprint = f"{turn}|{len(message)}:{hash(message)}"
         if session_id and self._last.get(session_id) == fingerprint:
             return None
         hint = self.hint_for(
@@ -477,7 +488,6 @@ class RouterHook:
             if len(self._last) > 64:
                 self._last.clear()
             self._last[session_id] = fingerprint
-            turn = self._turn_key(kwargs)
             self._forced[session_id] = turn
             if len(self._forced) > 64:
                 self._forced.clear()
