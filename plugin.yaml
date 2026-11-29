@@ -67,6 +67,13 @@ config_schema:
       Gate on the chosen label's own probability (probabilities[choice]), never on
       confidence — confidence summarises the distribution's concentration, so it
       would move the operating point with the number of options.
+  router_api_key_env:
+    type: str
+    default: "LM_API_KEY"
+    description: >-
+      Name of the environment variable holding the bearer token. Read at call time;
+      the value itself never goes into config. Falls back to router_api_key_file when
+      the variable is not present in the gateway process.
   router_api_key_file:
     type: str
     default: ""
