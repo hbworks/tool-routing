@@ -103,6 +103,11 @@ hermes config set plugins.entries.tool-routing.settings.text_file '~/prompt/tool
 `devkit` の `hp` を使うと1行（symlink → enable → 設定まで）。
 
 ```bash
+# 新しく入れる場合（clone → 有効化 → テスト）
+hp get hbworks/tool-routing -p <profile> --test \
+    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.7
+
+# すでに手元にある場合
 hp install tool-routing -p <profile> --enable \
     --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.7
 hp status -p <profile>         # link 先と enabled/disabled を確認
