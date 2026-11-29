@@ -268,14 +268,15 @@ def parse_decision(body: Any) -> tuple[str, Optional[float]]:
         for key, value in probabilities.items():
             if str(key) != choice:
                 continue
-            try:
-                probability = float(value)
-            except (TypeError, ValueError):
+            # A probability must be a JSON number. float(True) is 1.0, so a reply of
+            # {"probabilities": {"delegate_parallel": true}} would clear the gate at full
+            # confidence; a string is not a number here either. Then reject NaN, Infinity
+            # and anything outside 0..1 — NaN compares False against the threshold, so an
+            # unguarded float lets it inject a hint.
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
                 probability = None
             else:
-                # A local model can answer with NaN, Infinity or 1.5. NaN compares False
-                # against the threshold, so an unguarded float lets it inject a hint;
-                # anything outside 0..1 is not a probability and is treated as unknown.
+                probability = float(value)
                 if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
                     probability = None
     return choice, probability

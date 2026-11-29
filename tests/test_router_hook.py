@@ -330,7 +330,8 @@ class ContextTriggerTests(unittest.TestCase):
     Measured 2026-11-29: prepending history to a long self-contained request does
     not change its label, only its confidence (R08 ask_user 0.46 -> 0.89), and an
     earlier Q8 run pushed a genuine split (R03) below the 0.7 gate. The gains
-    (0/5 -> 5/5 over the gate) are all on 7-18 character follow-ups.
+    (0/5 -> 4-5/5 over the gate: 4/5 in the first run, 5/5 in both confirmations on
+    2026-11-30, n=10) are all on 7-18 character follow-ups.
     """
 
     HISTORY = ContextTests.HISTORY
@@ -491,6 +492,18 @@ class ProbabilityValidationTests(unittest.TestCase):
                 "answers": {"action": {"choice": "delegate_parallel",
                                        "probabilities": {"delegate_parallel": value}}}})
         return hook.hint_for("テストと README を2つに分けて並列で")
+
+    def test_a_boolean_is_not_a_probability(self):
+        # float(True) == 1.0, so an unguarded cast turns {"delegate_parallel": true} into
+        # a full-confidence vote.
+        self.assertIsNone(self.hint_for(True))
+        self.assertIsNone(self.hint_for(False))
+
+    def test_a_string_is_not_a_probability(self):
+        self.assertIsNone(self.hint_for("0.9"))
+
+    def test_integers_are_still_numbers(self):
+        self.assertIsNotNone(self.hint_for(1))
 
     def test_abnormal_values_are_rejected(self):
         for value in (float("nan"), float("inf"), float("-inf"), 1.5, -0.2):
