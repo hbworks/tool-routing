@@ -278,7 +278,11 @@ class RouterHook:
             self._warn_once(f"post:{type(exc).__name__}", f"router unavailable ({type(exc).__name__}: {exc})")
             return "", None
         try:
-            return parse_decision(body)
+            decision = parse_decision(body)
+            if not decision[0]:
+                self._warn_once(f"body:{type(body).__name__}",
+                                f"router reply had no usable choice (keys={sorted(body)[:5] if isinstance(body, dict) else type(body).__name__})")
+            return decision
         except Exception as exc:  # pragma: no cover - defensive
             self._warn_once(f"parse:{type(exc).__name__}", f"router reply unusable ({exc})")
             return "", None
@@ -289,10 +293,17 @@ class RouterHook:
         if not text or any(marker in text for marker in _SKIP_MARKERS):
             return None
         choice, probability = self.decide(text)
+        threshold = self.threshold()
         if choice != "delegate_parallel":
+            logger.info("tool-routing: router said %s (p=%s) — nothing to inject",
+                        choice or "nothing", "n/a" if probability is None else f"{probability:.3f}")
             return None
-        if probability is None or probability < self.threshold():
+        if probability is None or probability < threshold:
+            logger.info("tool-routing: delegate_parallel at p=%s below threshold %s — abstaining",
+                        "n/a" if probability is None else f"{probability:.3f}", threshold)
             return None
+        logger.info("tool-routing: delegate_parallel at p=%.3f >= %s — injecting",
+                    probability, threshold)
         try:
             return HINT.format(prob=probability)
         except (KeyError, IndexError, ValueError) as exc:
@@ -305,6 +316,10 @@ class RouterHook:
 
     def on_pre_llm_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
         if not self.enabled():
+            # Silent by design until now; that is how a half-configured machine looked
+            # healthy. Once per process is enough.
+            self._warn_once("disabled", "router hook is loaded but router_enabled=false; "
+                                        "nothing will be injected")
             return None
         session_id = str(kwargs.get("session_id") or "")
         message = kwargs.get("user_message") or ""
