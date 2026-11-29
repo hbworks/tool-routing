@@ -218,7 +218,7 @@ class RouterHook:
         self._post = poster or post_json
         self._warned: set[str] = set()
         self._last: dict[str, str] = {}
-        #: session_id -> task_id of the turn the router flagged as "split in two".
+        #: session_id -> turn key of the turn the router flagged as "split in two".
         self._forced: dict[str, str] = {}
         #: (session_id, task_id) -> block count, so a retry is allowed but a loop is not.
         self._blocked: dict[tuple[str, str], int] = {}
@@ -352,10 +352,11 @@ class RouterHook:
             if len(self._last) > 64:
                 self._last.clear()
             self._last[session_id] = fingerprint
-            self._forced[session_id] = str(kwargs.get("task_id") or "")
+            turn = self._turn_key(kwargs)
+            self._forced[session_id] = turn
             if len(self._forced) > 64:
                 self._forced.clear()
-                self._forced[session_id] = str(kwargs.get("task_id") or "")
+                self._forced[session_id] = turn
         logger.info("tool-routing: injected delegate_parallel hint (session=%s)", session_id or "-")
         return {"context": hint}
 
@@ -372,14 +373,16 @@ class RouterHook:
         if str(kwargs.get("tool_name") or "") != "delegate_task":
             return None
         session_id = str(kwargs.get("session_id") or "")
-        task_id = str(kwargs.get("task_id") or "")
-        if self._forced.get(session_id, None) != task_id:
+        turn = self._turn_key(kwargs)
+        # Scoped to the turn, not the session: a split turn must not keep refusing a
+        # legitimate one-task delegation several turns later (measured 2026-11-29).
+        if self._forced.get(session_id, None) != turn:
             return None
         args = kwargs.get("args")
         tasks = args.get("tasks") if isinstance(args, Mapping) else None
         if isinstance(tasks, list) and len(tasks) >= 2:
             return None
-        key = (session_id, task_id)
+        key = (session_id, turn)
         count = self._blocked.get(key, 0)
         if count >= SPLIT_BLOCK_LIMIT:
             logger.info("tool-routing: letting a malformed delegate_task through after %d blocks "
@@ -392,6 +395,17 @@ class RouterHook:
         logger.info("tool-routing: blocked a delegate_task on a split turn (%s, attempt %d, session=%s)",
                     shape, count + 1, session_id or "-")
         return {"action": "block", "message": SPLIT_BLOCK}
+
+    @staticmethod
+    def _turn_key(kwargs: Mapping[str, Any]) -> str:
+        """The turn a hook call belongs to.
+
+        Both ``pre_llm_call`` and ``pre_tool_call`` receive ``turn_id``
+        (``agent/turn_context.py`` / ``agent/inline_tool_executors.py:tool_hook_ids``),
+        so the flag set at injection time expires when the turn ends. ``task_id`` is the
+        fallback for a call path that carries no turn id.
+        """
+        return str(kwargs.get("turn_id") or kwargs.get("task_id") or "")
 
     def _warn_once(self, key: str, text: str) -> None:
         if key in self._warned:

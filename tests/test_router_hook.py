@@ -301,11 +301,12 @@ class SplitGuardTests(unittest.TestCase):
             get_config=config(router_enabled=True),
             poster=lambda url, payload, timeout, api_key="": reply(
                 "delegate_parallel", {"delegate_parallel": 0.9}))
-        self.hook.on_pre_llm_call(session_id="s1", task_id="t1", user_message="2つに分けて並列で")
+        self.hook.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                                  user_message="2つに分けて並列で")
 
     def call(self, **kwargs):
         payload = {"tool_name": "delegate_task", "session_id": "s1", "task_id": "t1",
-                   "args": {"tasks": [{"goal": "a"}]}}
+                   "turn_id": "t1", "args": {"tasks": [{"goal": "a"}]}}
         payload.update(kwargs)
         return self.hook.on_pre_tool_call(**payload)
 
@@ -330,7 +331,14 @@ class SplitGuardTests(unittest.TestCase):
         self.assertIsNone(self.call())
 
     def test_a_turn_the_router_did_not_flag_is_left_alone(self):
-        self.assertIsNone(self.call(task_id="other"))
+        self.assertIsNone(self.call(turn_id="other", task_id="other"))
+
+    def test_the_flag_expires_with_the_turn(self):
+        # A split turn must not keep refusing a legitimate one-task delegation later
+        # in the same session (measured 2026-11-29: it did, until the flag was scoped
+        # to (session_id, turn_id)).
+        self.assertIsNotNone(self.call(turn_id="t1"))
+        self.assertIsNone(self.call(turn_id="t2", args={"tasks": [{"goal": "one"}]}))
 
     def test_other_tools_are_left_alone(self):
         self.assertIsNone(self.call(tool_name="kanban_create"))

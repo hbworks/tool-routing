@@ -168,6 +168,15 @@ A3（「2つに分けて並列で」）は節では直らない（上記）。�
 ローカルの判断専用モデル（Liquid d1-3B、`/v1/systemone`）に毎ターン1問だけ聞き、
 `delegate_parallel` かつ確率が閾値以上のときだけ、**英語1段落をユーザーメッセージに追記**する。
 
+そのターンだけ `pre_tool_call` が**分割を強制**する（`route` を切り替える2つ目の口）:
+
+- ルーターが `delegate_parallel` と判定したターンに限り、`delegate_task` の `tasks` が
+  **2件の配列**でなければ **最大3回まで block** し、正しい引数の形をそのまま返す
+- block は `(session_id, turn_id)` 単位。**次のターンには効かない**（ターンが変われば失効）
+- `tasks` を JSON 文字列で送る癖があるため（実測 5回中4回）、文言に
+  `"tasks": [{"goal": …}, {"goal": …}]` をそのまま載せる
+- 上限3回は「形を教える」と「ループさせない」の両立。超えたら通す
+
 ```
 register(ctx)
   └─ ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)

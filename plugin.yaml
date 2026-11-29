@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.1.0
+version: 0.2.0
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -14,8 +14,6 @@ description: |
   Text is overridable per profile via plugins.entries.tool-routing.settings.
   This plugin never touches a reply and never holds the stream.
 manifest_version: 2
-provides_tools:
-  - delegate_parallel
 provides_hooks:
   - pre_llm_call
   - pre_tool_call
