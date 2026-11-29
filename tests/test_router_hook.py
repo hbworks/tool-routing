@@ -73,9 +73,10 @@ class HintTests(unittest.TestCase):
 
     def test_delegate_class_above_threshold_injects_english_imperative(self):
         hint = self.hook.hint_for("テストと README 更新を2つに分けて並列で")
-        self.assertIn("delegate_parallel", hint)
-        self.assertIn("goal_a", hint)
-        self.assertIn("tool_call", hint)
+        self.assertIn("delegate_parallel", hint)      # what the router detected
+        self.assertIn("`delegate_task`", hint)        # what the model must call
+        self.assertIn("two", hint)
+        self.assertNotIn("goal_a", hint)              # the plugin tool is gone
         self.assertIn("Do not", hint)
 
     def test_below_threshold_injects_nothing(self):
@@ -209,18 +210,20 @@ class PackageRegistrationTests(unittest.TestCase):
         def register_hook(self, name, callback, **kwargs):
             self.calls.append(("hook", name))
 
-    def test_hook_is_registered_after_the_tool(self):
+    def test_both_hooks_are_registered_and_no_tool_is(self):
         ctx = self.Ctx()
         _load_plugin_module().register(ctx)
-        kinds = [kind for kind, _ in ctx.calls]
-        self.assertIn(("tool", "delegate_parallel"), ctx.calls)
+        # A plugin handler never receives parent_agent, so it cannot delegate; the
+        # constraint moved to pre_tool_call. Registering the tool again would hand the
+        # model a tool that can only fail.
+        self.assertNotIn(("tool", "delegate_parallel"), ctx.calls)
         self.assertIn(("hook", "pre_llm_call"), ctx.calls)
-        self.assertLess(kinds.index("tool"), kinds.index("hook"))
+        self.assertIn(("hook", "pre_tool_call"), ctx.calls)
 
-    def test_a_failed_tool_registration_leaves_the_hook_off(self):
-        ctx = self.Ctx(fail_tool=True)
+    def test_the_section_still_registers_first(self):
+        ctx = self.Ctx()
         _load_plugin_module().register(ctx)
-        self.assertNotIn(("hook", "pre_llm_call"), ctx.calls)
+        self.assertEqual(ctx.calls[0], ("section", "tool-routing.routing-rules"))
 
 
 class HintTemplateTests(unittest.TestCase):
@@ -288,3 +291,51 @@ class RegisterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitGuardTests(unittest.TestCase):
+    """pre_tool_call: a one-task delegate_task on a split turn is rejected once."""
+
+    def setUp(self):
+        self.hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        self.hook.on_pre_llm_call(session_id="s1", task_id="t1", user_message="2つに分けて並列で")
+
+    def call(self, **kwargs):
+        payload = {"tool_name": "delegate_task", "session_id": "s1", "task_id": "t1",
+                   "args": {"tasks": [{"goal": "a"}]}}
+        payload.update(kwargs)
+        return self.hook.on_pre_tool_call(**payload)
+
+    def test_one_task_is_blocked_with_a_split_instruction(self):
+        verdict = self.call()
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("two", verdict["message"])
+        self.assertIn("delegate_task", verdict["message"])
+
+    def test_the_retry_with_two_tasks_passes(self):
+        self.call()
+        self.assertIsNone(self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
+
+    def test_a_string_encoded_array_is_blocked_and_the_shape_is_shown(self):
+        verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn('"tasks": [{', verdict["message"])
+
+    def test_blocks_stop_after_the_limit_so_nothing_loops(self):
+        for _ in range(router_hook.SPLIT_BLOCK_LIMIT):
+            self.assertIsNotNone(self.call())
+        self.assertIsNone(self.call())
+
+    def test_a_turn_the_router_did_not_flag_is_left_alone(self):
+        self.assertIsNone(self.call(task_id="other"))
+
+    def test_other_tools_are_left_alone(self):
+        self.assertIsNone(self.call(tool_name="kanban_create"))
+
+    def test_nothing_happens_when_the_router_is_off(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=False))
+        self.assertIsNone(hook.on_pre_tool_call(tool_name="delegate_task", session_id="s",
+                                                task_id="t", args={"tasks": [{"goal": "a"}]}))

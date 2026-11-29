@@ -70,13 +70,24 @@ CRITERIA = {
 HINT = (
     "Routing check: this request splits into independent subtasks "
     "(router: delegate_parallel, p={prob:.2f}).\n"
-    "Start with `tool_call` — do not call `tool_search` first, the schema is below — and put one entry in "
-    "`calls`:\n"
-    '{{"name": "delegate_parallel", "arguments": {{"goal_a": "<first subtask>", '
-    '"goal_b": "<second subtask>", "context": "<shared paths or constraints>"}}}}.\n'
-    "`goal_a` and `goal_b` are both required, so the split cannot collapse into a single task. "
-    "Do not use `delegate_task`, `kanban_*` or `todo_list` for this, and do not do the subtasks yourself."
+    "Call `delegate_task` **once**, with `tasks` containing **two** entries — one per subtask, each goal "
+    "self-contained. A single-entry `tasks` array is wrong and will be rejected: split the request into "
+    "its two named halves.\n"
+    "Do not use `kanban_*` or `todo_list`, and do not do the subtasks yourself."
 )
+
+#: Returned by the pre_tool_call guard when the model collapses the split into one task.
+SPLIT_BLOCK = (
+    "Rejected: this request needs TWO independent subtasks, and `tasks` was not a JSON array of two "
+    "objects (a string-encoded array does not count). Call `delegate_task` again with exactly this shape:"
+    '\n"tasks": [{"goal": "<first subtask>", "context": "<paths>"}, '
+    '{"goal": "<second subtask>", "context": "<paths>"}]\n'
+    "One task is not enough and you must not do the work yourself."
+)
+
+#: How often one turn may be blocked before the call is let through, so a model that
+#: keeps the wrong shape still finishes instead of looping.
+SPLIT_BLOCK_LIMIT = 3
 
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
@@ -207,6 +218,10 @@ class RouterHook:
         self._post = poster or post_json
         self._warned: set[str] = set()
         self._last: dict[str, str] = {}
+        #: session_id -> task_id of the turn the router flagged as "split in two".
+        self._forced: dict[str, str] = {}
+        #: (session_id, task_id) -> block count, so a retry is allowed but a loop is not.
+        self._blocked: dict[tuple[str, str], int] = {}
 
     # ---------------------------------------------------------------- settings
 
@@ -337,8 +352,46 @@ class RouterHook:
             if len(self._last) > 64:
                 self._last.clear()
             self._last[session_id] = fingerprint
+            self._forced[session_id] = str(kwargs.get("task_id") or "")
+            if len(self._forced) > 64:
+                self._forced.clear()
+                self._forced[session_id] = str(kwargs.get("task_id") or "")
         logger.info("tool-routing: injected delegate_parallel hint (session=%s)", session_id or "-")
         return {"context": hint}
+
+    def on_pre_tool_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
+        """Block a one-task ``delegate_task`` on a turn the router called a split.
+
+        This is the constraint the plugin's own tool could not carry: a plugin handler
+        never receives ``parent_agent``, so it cannot delegate, but it can refuse a
+        call that collapses the split into one task. One block per turn — the retry
+        with two tasks passes.
+        """
+        if not self.enabled():
+            return None
+        if str(kwargs.get("tool_name") or "") != "delegate_task":
+            return None
+        session_id = str(kwargs.get("session_id") or "")
+        task_id = str(kwargs.get("task_id") or "")
+        if self._forced.get(session_id, None) != task_id:
+            return None
+        args = kwargs.get("args")
+        tasks = args.get("tasks") if isinstance(args, Mapping) else None
+        if isinstance(tasks, list) and len(tasks) >= 2:
+            return None
+        key = (session_id, task_id)
+        count = self._blocked.get(key, 0)
+        if count >= SPLIT_BLOCK_LIMIT:
+            logger.info("tool-routing: letting a malformed delegate_task through after %d blocks "
+                        "(session=%s)", count, session_id or "-")
+            return None
+        self._blocked[key] = count + 1
+        if len(self._blocked) > 256:
+            self._blocked = {key: count + 1}
+        shape = f"{len(tasks)} task(s)" if isinstance(tasks, list) else type(tasks).__name__
+        logger.info("tool-routing: blocked a delegate_task on a split turn (%s, attempt %d, session=%s)",
+                    shape, count + 1, session_id or "-")
+        return {"action": "block", "message": SPLIT_BLOCK}
 
     def _warn_once(self, key: str, text: str) -> None:
         if key in self._warned:
@@ -353,8 +406,9 @@ def register(ctx: Any) -> Optional[RouterHook]:
     hook = RouterHook(get_config=getter if callable(getter) else None)
     try:
         ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)
+        ctx.register_hook("pre_tool_call", hook.on_pre_tool_call)
     except Exception as exc:  # never break plugin load over the router
-        logger.warning("tool-routing: could not register the router hook (%s: %s)", type(exc).__name__, exc)
+        logger.warning("tool-routing: could not register the router hooks (%s: %s)", type(exc).__name__, exc)
         return None
     logger.info("tool-routing: registered pre_llm_call router hook (enabled=%s, url=%s)",
                 hook.enabled(), hook.url())

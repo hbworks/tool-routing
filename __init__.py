@@ -3,10 +3,9 @@
 import logging
 
 try:
-    from . import parallel, router_hook
+    from . import router_hook
     from .section import POSITION, SECTION_ID, PromptSection
 except (ImportError, ValueError):  # loaded as a top-level module (tests, host isolation)
-    import parallel  # type: ignore
     import router_hook  # type: ignore
     from section import POSITION, SECTION_ID, PromptSection  # type: ignore
 
@@ -44,24 +43,11 @@ def register(ctx):
         limit,
         len(source.default_text()),
     )
-    # A schema with two required goals: the one constraint prose could not enforce.
-    try:
-        ctx.register_tool(
-            name="delegate_parallel",
-            toolset="tool_routing",
-            schema=parallel.SCHEMA,
-            # run_text, not run: the host rejects a dict result for plugin tools.
-            handler=lambda args=None, parent_agent=None, **_: parallel.run_text(
-                args, parent_agent=parent_agent),
-        )
-        logger.info("tool-routing: registered delegate_parallel (toolset=tool_routing)")
-        # The hint tells the agent to call this tool through tool_call. Without the tool
-        # registered (section disabled, name collision, core API change) the injection
-        # would point at something that does not exist, so the hook follows the tool.
-        router_hook.register(ctx)
-    except Exception as error:  # noqa: BLE001 - never break plugin load over one tool
-        logger.warning("tool-routing: could not register delegate_parallel (%s: %s); "
-                       "router hook stays off", type(error).__name__, error)
+    # The delegate tool is gone on purpose: a plugin handler never receives
+    # `parent_agent`, so it cannot start a delegation (core rejects a dict result first,
+    # then "needs an agent context"). The split constraint now lives at the boundary —
+    # router_hook's pre_tool_call rejects a one-task `delegate_task` on a split turn.
+    router_hook.register(ctx)
 
 
 __all__ = ["register"]

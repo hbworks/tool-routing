@@ -18,6 +18,7 @@ provides_tools:
   - delegate_parallel
 provides_hooks:
   - pre_llm_call
+  - pre_tool_call
 config_schema:
   enabled:
     type: bool
