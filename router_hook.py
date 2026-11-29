@@ -54,6 +54,9 @@ DEFAULT_URL = "http://127.0.0.1:8080/v1/systemone"
 DEFAULT_THRESHOLD = 0.5
 DEFAULT_TIMEOUT_S = 2.0
 
+#: Ceiling for router_timeout_s. The hook runs inline, so a typo of 1e9 would freeze a turn.
+MAX_TIMEOUT_S = 60.0
+
 QUESTION = "action"
 
 INSTRUCTIONS = "この依頼に対して、エージェントは最初にどの種類の行動を取るべきか。"
@@ -328,12 +331,27 @@ class RouterHook:
         return raw.strip() if isinstance(raw, str) and raw.strip() else DEFAULT_URL
 
     def threshold(self) -> float:
+        """The probability gate, always a usable number.
+
+        A NaN threshold makes every comparison False, so the gate silently stops
+        rejecting anything (measured 2026-11-30: threshold=NaN injected at p=0.0).
+        Clamping was no better: 0 or less let everything through, 2.0 rejected
+        everything. Only 0 < t <= 1 is a gate; anything else falls back to the default.
+        """
         value = as_float(self._setting("router_threshold", DEFAULT_THRESHOLD), DEFAULT_THRESHOLD)
-        return min(max(value, 0.0), 1.0)
+        if not math.isfinite(value) or not 0.0 < value <= 1.0:
+            self._warn_once("threshold:%r" % (value,),
+                            "router_threshold=%r is not a probability in (0, 1]; using %s"
+                            % (value, DEFAULT_THRESHOLD))
+            return DEFAULT_THRESHOLD
+        return value
 
     def timeout(self) -> float:
+        """Per-request ceiling. Runs inline on every turn, so it is capped too."""
         value = as_float(self._setting("router_timeout_s", DEFAULT_TIMEOUT_S), DEFAULT_TIMEOUT_S)
-        return value if value > 0 else DEFAULT_TIMEOUT_S
+        if not math.isfinite(value) or value <= 0:
+            return DEFAULT_TIMEOUT_S
+        return min(value, MAX_TIMEOUT_S)
 
     def model(self) -> str:
         raw = self._setting("router_model", "")

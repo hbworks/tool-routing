@@ -27,10 +27,14 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(router_hook.RouterHook(get_config=config(router_enabled="true")).enabled())
         self.assertFalse(router_hook.RouterHook(get_config=config(router_enabled="off")).enabled())
 
-    def test_threshold_is_clamped(self):
-        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold=5)).threshold(), 1.0)
-        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold=-1)).threshold(), 0.0)
-        self.assertEqual(router_hook.RouterHook(get_config=config(router_threshold="x")).threshold(), 0.5)
+    def test_an_unusable_threshold_falls_back_instead_of_clamping(self):
+        # Clamping was the old contract and it was worse: 5 became "reject everything",
+        # -1 became "accept everything", NaN slipped past both comparisons entirely.
+        # Only 0 < t <= 1 is a gate; anything else is the documented default.
+        for value in (5, -1, 0, float("nan"), "x"):
+            self.assertEqual(
+                router_hook.RouterHook(get_config=config(router_threshold=value)).threshold(),
+                0.5, value)
 
     def test_timeout_falls_back_when_not_positive(self):
         self.assertEqual(router_hook.RouterHook(get_config=config(router_timeout_s=0)).timeout(), 2.0)
@@ -432,6 +436,48 @@ class HintTemplateTests(unittest.TestCase):
             self.assertIsNone(hook.hint_for("2つに分けて並列で"))
         finally:
             router_hook.HINT = original
+
+
+class GateSettingValidationTests(unittest.TestCase):
+    """The threshold and timeout are settings, so they need the same scrutiny as the reply."""
+
+    def hook(self, **settings):
+        return router_hook.RouterHook(
+            get_config=lambda key, default=None: settings.get(key, default),
+            poster=lambda url, payload, timeout, api_key="": {})
+
+    def test_a_nan_threshold_falls_back_to_the_default(self):
+        self.assertEqual(self.hook(router_threshold=float("nan")).threshold(),
+                         router_hook.DEFAULT_THRESHOLD)
+
+    def test_out_of_range_thresholds_fall_back_to_the_default(self):
+        for value in (float("inf"), 2.0, 0.0, -1.0):
+            self.assertEqual(self.hook(router_threshold=value).threshold(),
+                             router_hook.DEFAULT_THRESHOLD, value)
+
+    def test_a_usable_threshold_is_kept(self):
+        self.assertEqual(self.hook(router_threshold=0.9).threshold(), 0.9)
+        self.assertEqual(self.hook(router_threshold=1.0).threshold(), 1.0)
+
+    def test_a_nan_threshold_does_not_inject_a_zero_probability(self):
+        hook = router_hook.RouterHook(
+            get_config=lambda key, default=None: {"enabled": True, "router_enabled": True,
+                                                  "router_url": "http://x",
+                                                  "router_threshold": float("nan"),
+                                                  "router_api_key_env": "",
+                                                  "router_api_key_file": ""}.get(key, default),
+            poster=lambda url, payload, timeout, api_key="": {"answers": {"action": {
+                "choice": "delegate_parallel", "probabilities": {"delegate_parallel": 0.0}}}})
+        self.assertIsNone(hook.hint_for("テストと README を2つに分けて並列で"))
+
+    def test_timeouts_are_finite_positive_and_capped(self):
+        self.assertEqual(self.hook(router_timeout_s=float("nan")).timeout(),
+                         router_hook.DEFAULT_TIMEOUT_S)
+        self.assertEqual(self.hook(router_timeout_s=float("inf")).timeout(),
+                         router_hook.DEFAULT_TIMEOUT_S)
+        self.assertEqual(self.hook(router_timeout_s=-1).timeout(), router_hook.DEFAULT_TIMEOUT_S)
+        self.assertEqual(self.hook(router_timeout_s=5).timeout(), 5)
+        self.assertEqual(self.hook(router_timeout_s=1e9).timeout(), router_hook.MAX_TIMEOUT_S)
 
 
 class ProbabilityValidationTests(unittest.TestCase):

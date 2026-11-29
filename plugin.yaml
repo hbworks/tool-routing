@@ -62,6 +62,9 @@ config_schema:
   router_threshold:
     type: float
     default: 0.5
+    # Valid range is (0, 1]. A NaN, 0, negative or >1 value is not a gate (NaN makes
+    # every comparison False, so the hint would always be injected), and falls back to
+    # the default with one warning instead of being clamped.
     description: >-
       Gate on the chosen label's own probability (probabilities[choice]), never on
       confidence — confidence summarises the distribution's concentration, so it
