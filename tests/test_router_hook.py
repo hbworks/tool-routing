@@ -103,6 +103,16 @@ class HintTests(unittest.TestCase):
         self.hook._post = boom
         self.assertIsNone(self.hook.hint_for("2つに分けて並列で"))
 
+    def test_a_malformed_http_reply_is_an_abstention_too(self):
+        # http.client.HTTPException is not an OSError, so it escaped the handler and
+        # propagated out of pre_llm_call (found in review, 2026-12-06).
+        import http.client
+
+        def boom(url, payload, timeout, api_key=""):
+            raise http.client.BadStatusLine("garbage")
+        self.hook._post = boom
+        self.assertIsNone(self.hook.hint_for("2つに分けて並列で"))
+
     def test_the_token_comes_from_the_named_env_var(self):
         import os
         seen = {}
@@ -622,6 +632,20 @@ class SplitGuardTests(unittest.TestCase):
             self.assertIsNone(fresh.on_pre_tool_call(tool_name="delegate_task", session_id="s1",
                                                     task_id="t1", turn_id="t1",
                                                     args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
+
+    def test_a_task_that_is_not_a_goal_mapping_is_blocked(self):
+        # Review finding 2026-12-06: bare strings, or objects without a "goal", clear a
+        # guard that only inspects Mapping goals — but the tool cannot run them.
+        for tasks in (["a", "b"], [{"goal": "a"}, {"foo": 1}], [{"goal": "a"}, {"goal": 12}]):
+            fresh = router_hook.RouterHook(
+                get_config=config(router_enabled=True),
+                poster=lambda url, payload, timeout, api_key="": reply(
+                    "delegate_parallel", {"delegate_parallel": 0.9}))
+            fresh.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                                  user_message="2つに分けて並列で")
+            verdict = fresh.on_pre_tool_call(tool_name="delegate_task", session_id="s1",
+                                            task_id="t1", turn_id="t1", args={"tasks": tasks})
+            self.assertEqual(verdict["action"], "block", tasks)
 
     def test_a_string_encoded_array_is_blocked_and_the_shape_is_shown(self):
         verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})

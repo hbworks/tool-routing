@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import math
+import http.client
 import logging
 import os
 from pathlib import Path
@@ -90,7 +91,8 @@ HINT = (
     "request names — two entries for a two-way split, three for a three-way. Do not pad the array "
     "with a filler entry. Do not read the repository first: put that reconnaissance inside each goal "
     "(e.g. \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
-    "Do not call terminal, read_file or execute_code yourself, and do not do the subtasks yourself."
+    "Do not call terminal, read_file or execute_code yourself, and do not do the subtasks yourself. "
+    "If a `delegate_task` call is rejected, fix its shape and call it again."
 )
 
 #: Returned by the pre_tool_call guard when the model collapses the split into one task.
@@ -99,8 +101,8 @@ SPLIT_BLOCK = (
     "holding one object per subtask — at least two, and no filler entry to pad the array (a "
     "string-encoded array does not count). Call `delegate_task` again with one entry per subtask the "
     "request names — two entries for a two-way split, three for a three-way — in this shape:"
-    '\n"tasks": [{"goal": "<first subtask>", "context": "<paths>"}, '
-    '{"goal": "<second subtask>", "context": "<paths>"}]\n'
+    '\n"tasks": [{"goal": "<subtask 1>", "context": "<paths>"}, '
+    '{"goal": "<subtask 2>", "context": "<paths>"}, …one entry per subtask]\n'
     "Collapsing the split into one task, or padding it with a placeholder, is not allowed — and you "
     "must not do the work yourself."
 )
@@ -117,14 +119,18 @@ FILLER_GOALS = frozenset({
 
 
 def _has_filler(tasks: list) -> bool:
-    """True when a task only pads the array — its goal is a bare placeholder.
+    """True when a task cannot do work: no mapping, no goal, or a bare placeholder.
 
-    Only literal placeholders count. Length is not a criterion: a real subtask can be
-    terse ("a"), and a length test would reject it (the test fixtures use those).
+    A non-mapping entry or one without a string ``goal`` is not a task the tool accepts,
+    so it is rejected here rather than passed through (found in review, 2026-12-06: a
+    two-item array of bare strings cleared the guard). Length is still not a criterion:
+    a real subtask can be terse ("a"), and a length test would reject it.
     """
     for task in tasks:
         goal = task.get("goal") if isinstance(task, Mapping) else None
-        if isinstance(goal, str) and goal.strip().lower().rstrip(".:") in FILLER_GOALS:
+        if not isinstance(goal, str):
+            return True
+        if goal.strip().lower().rstrip(".:") in FILLER_GOALS:
             return True
     return False
 
@@ -457,7 +463,8 @@ class RouterHook:
         try:
             body = self._post(self.url(), build_payload(message, model=self.model()),
                               timeout=self.timeout(), api_key=self.api_key())
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, urllib.error.HTTPError, http.client.HTTPException,
+                OSError, ValueError) as exc:
             self._warn_once(f"post:{type(exc).__name__}", f"router unavailable ({type(exc).__name__}: {exc})")
             return "", None
         try:
