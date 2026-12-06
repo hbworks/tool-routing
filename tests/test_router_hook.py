@@ -647,6 +647,21 @@ class SplitGuardTests(unittest.TestCase):
                                             task_id="t1", turn_id="t1", args={"tasks": tasks})
             self.assertEqual(verdict["action"], "block", tasks)
 
+    def test_the_tools_own_placeholder_patterns_are_blocked_here_first(self):
+        # Mirrors tools/delegate_tool_tasks.py (#81141): the tool refuses these too, but the
+        # guard's message carries the shape, so blocking here is a better round trip.
+        for goal in ("task 1", "TODO", "<feature_name>"):
+            fresh = router_hook.RouterHook(
+                get_config=config(router_enabled=True),
+                poster=lambda url, payload, timeout, api_key="": reply(
+                    "delegate_parallel", {"delegate_parallel": 0.9}))
+            fresh.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                                  user_message="2つに分けて並列で")
+            verdict = fresh.on_pre_tool_call(
+                tool_name="delegate_task", session_id="s1", task_id="t1", turn_id="t1",
+                args={"tasks": [{"goal": "run the test suite"}, {"goal": goal}]})
+            self.assertEqual(verdict["action"], "block", goal)
+
     def test_a_string_encoded_array_is_blocked_and_the_shape_is_shown(self):
         verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})
         self.assertEqual(verdict["action"], "block")

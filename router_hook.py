@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import http.client
 import logging
 import os
@@ -117,20 +118,30 @@ FILLER_GOALS = frozenset({
     "ダミー", "未使用", "不要", "なし",
 })
 
+#: The tool's own refusal patterns (``tools/delegate_tool_tasks.py``, #81141). A plugin
+#: may not import core, so they are mirrored here; keep them in step if that file moves.
+_PLACEHOLDER_GOAL_RE = re.compile(r"^(todo|task\s*\d+)$", re.IGNORECASE)
+_TEMPLATE_MARKER_RE = re.compile(
+    r"<[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+>|\{[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+\}")
+
 
 def _has_filler(tasks: list) -> bool:
-    """True when a task cannot do work: no mapping, no goal, or a bare placeholder.
+    """True when a task cannot do work: no mapping, no goal, or a placeholder goal.
 
-    A non-mapping entry or one without a string ``goal`` is not a task the tool accepts,
-    so it is rejected here rather than passed through (found in review, 2026-12-06: a
-    two-item array of bare strings cleared the guard). Length is still not a criterion:
-    a real subtask can be terse ("a"), and a length test would reject it.
+    Mirrors what ``delegate_task`` itself refuses (``tools/delegate_tool_tasks.py``,
+    #81141) so a blocked call comes back with the shape guidance instead of a bare tool
+    error: a bare ``todo``/``task 2``, an unexpanded ``<feature_name>`` template marker,
+    or a placeholder token seen in practice ("dummy", "unused"). The length rule is the
+    tool's business, not the guard's — a terse goal has a better error of its own.
     """
     for task in tasks:
         goal = task.get("goal") if isinstance(task, Mapping) else None
-        if not isinstance(goal, str):
+        if not isinstance(goal, str) or not goal.strip():
             return True
-        if goal.strip().lower().rstrip(".:") in FILLER_GOALS:
+        flat = " ".join(goal.lower().split())
+        if flat in FILLER_GOALS or _PLACEHOLDER_GOAL_RE.match(flat):
+            return True
+        if _TEMPLATE_MARKER_RE.search(goal):
             return True
     return False
 
