@@ -650,7 +650,9 @@ class SplitGuardTests(unittest.TestCase):
     def test_the_tools_own_placeholder_patterns_are_blocked_here_first(self):
         # Mirrors tools/delegate_tool_tasks.py (#81141): the tool refuses these too, but the
         # guard's message carries the shape, so blocking here is a better round trip.
-        for goal in ("task 1", "TODO", "<feature_name>"):
+        # "dummy." is here because the re-review caught the denylist losing its punctuation
+        # strip when the patterns were added.
+        for goal in ("task 1", "TODO", "<feature_name>", "dummy.", "unused:"):
             fresh = router_hook.RouterHook(
                 get_config=config(router_enabled=True),
                 poster=lambda url, payload, timeout, api_key="": reply(

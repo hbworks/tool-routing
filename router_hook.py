@@ -93,7 +93,7 @@ HINT = (
     "with a filler entry. Do not read the repository first: put that reconnaissance inside each goal "
     "(e.g. \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
     "Do not call terminal, read_file or execute_code yourself, and do not do the subtasks yourself. "
-    "If a `delegate_task` call is rejected, fix its shape and call it again."
+    "If the call comes back rejected, correct its shape and call it again — that retry is expected."
 )
 
 #: Returned by the pre_tool_call guard when the model collapses the split into one task.
@@ -139,7 +139,9 @@ def _has_filler(tasks: list) -> bool:
         if not isinstance(goal, str) or not goal.strip():
             return True
         flat = " ".join(goal.lower().split())
-        if flat in FILLER_GOALS or _PLACEHOLDER_GOAL_RE.match(flat):
+        # The denylist tolerates trailing punctuation ("dummy."); the tool's own patterns
+        # are matched on its normalisation, which does not strip it.
+        if flat.rstrip(".:。、") in FILLER_GOALS or _PLACEHOLDER_GOAL_RE.match(flat):
             return True
         if _TEMPLATE_MARKER_RE.search(goal):
             return True
