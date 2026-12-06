@@ -98,7 +98,7 @@ HINT = (
 
 #: Returned by the pre_tool_call guard when the model collapses the split into one task.
 SPLIT_BLOCK = (
-    "Rejected: this request names several independent subtasks, and `tasks` must be a JSON array "
+    "this request names several independent subtasks, and `tasks` must be a JSON array "
     "holding one object per subtask — at least two, and no filler entry to pad the array (a "
     "string-encoded array does not count). Call `delegate_task` again with one entry per subtask the "
     "request names — two entries for a two-way split, three for a three-way — in this shape:"
@@ -107,6 +107,28 @@ SPLIT_BLOCK = (
     "Collapsing the split into one task, or padding it with a placeholder, is not allowed — and you "
     "must not do the work yourself."
 )
+
+
+def split_block_message(tasks: Any) -> str:
+    """``SPLIT_BLOCK`` prefixed with the shape the model actually sent.
+
+    Measured 2026-12-07 (real session, IQ2_M): three identical ``delegate_task`` calls with
+    one task, then the block limit expired — a message that only described the correct shape
+    did not move it. Naming the observed shape ("you sent 1 task") is the part that was
+    missing, and it costs one string.
+    """
+    if isinstance(tasks, list):
+        usable = sum(1 for t in tasks
+                     if isinstance(t, Mapping) and str(t.get("goal") or "").strip())
+        seen = "you sent %d task%s" % (len(tasks), "" if len(tasks) == 1 else "s")
+        if usable != len(tasks):
+            seen += " (%d without a usable `goal`)" % (len(tasks) - usable)
+    elif tasks is None:
+        seen = "you sent no `tasks` array"
+    else:
+        seen = "you sent `tasks` as %s" % type(tasks).__name__
+    return "Rejected: %s — %s" % (seen, SPLIT_BLOCK)
+
 
 #: Goals that pad the array without doing work. A literal placeholder is the tell
 #: (measured 2026-12-06 twice: a third entry whose goal was "dummy", and one that was
@@ -147,9 +169,33 @@ def _has_filler(tasks: list) -> bool:
             return True
     return False
 
+#: Returned when the router already flagged this turn as "split in two" and the model
+#: answered by asking the user which task to run instead.
+#:
+#: Measured 2026-12-07 on the agent2 battery: Qwen4-35B-A3B IQ2_M answers the A3 request
+#: ("2つの子エージェントに分けて並列で走らせて") with `clarify` 0/5, while the same model
+#: builds a correct two-task `delegate_task` when the tool is named (A3b 5/5). The trigger
+#: is the router's own per-turn verdict, so the ask_user class is never touched and no
+#: model identity is involved.
+ASK_BLOCK = (
+    "Stop asking and delegate: this request already names two independent work items. "
+    "Call `delegate_task` once with `tasks` holding exactly those two items, each `goal` "
+    "self-contained (the child cannot see this conversation). Do not call `clarify` to ask "
+    "which task to run — split it yourself, then report both results."
+)
+
+#: One refusal is enough: a model that insists still gets its question through.
+ASK_BLOCK_LIMIT = 1
+
 #: How often one turn may be blocked before the call is let through, so a model that
 #: keeps the wrong shape still finishes instead of looping.
-SPLIT_BLOCK_LIMIT = 3
+#:
+#: Raised 3 → 5 (2026-12-07). Measured on IQ2_M in a real session: three identical
+#: one-task `delegate_task` calls, then the limit expired and the call went through with a
+#: single task — the model never converged inside three attempts. Five costs two more
+#: turns on a model that cannot fix the shape; that is cheaper than a session that ends in
+#: the collapsed split this guard exists to prevent.
+SPLIT_BLOCK_LIMIT = 5
 
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
@@ -370,6 +416,8 @@ class RouterHook:
         self._forced: dict[str, str] = {}
         #: (session_id, task_id) -> block count, so a retry is allowed but a loop is not.
         self._blocked: dict[tuple[str, str], int] = {}
+        #: Same, for a `clarify` on a turn the router already flagged as a split.
+        self._ask_blocked: dict[tuple[str, str], int] = {}
 
     # ---------------------------------------------------------------- settings
 
@@ -586,10 +634,24 @@ class RouterHook:
         """
         if not self.enabled():
             return None
-        if str(kwargs.get("tool_name") or "") != "delegate_task":
-            return None
+        name = str(kwargs.get("tool_name") or "")
         session_id = str(kwargs.get("session_id") or "")
         turn = self._turn_key(kwargs)
+        # A split turn that ends in a question: the router said "delegate_parallel" and the
+        # model asked the user instead. Redirect once, then let the question through.
+        if (name == "clarify" and as_bool(self._setting("ask_guard", True), True)
+                and self._forced.get(session_id, None) == turn):
+            key = (session_id, turn)
+            count = self._ask_blocked.get(key, 0)
+            if count < ASK_BLOCK_LIMIT:
+                self._ask_blocked[key] = count + 1
+                if len(self._ask_blocked) > 256:
+                    self._ask_blocked = {key: count + 1}
+                logger.info("tool-routing: blocked a clarify on a split turn (session=%s)",
+                            session_id or "-")
+                return {"action": "block", "message": ASK_BLOCK}
+        if name != "delegate_task":
+            return None
         # Scoped to the turn, not the session: a split turn must not keep refusing a
         # legitimate one-task delegation several turns later (measured 2026-11-29).
         if self._forced.get(session_id, None) != turn:
@@ -610,7 +672,7 @@ class RouterHook:
         shape = f"{len(tasks)} task(s)" if isinstance(tasks, list) else type(tasks).__name__
         logger.info("tool-routing: blocked a delegate_task on a split turn (%s, attempt %d, session=%s)",
                     shape, count + 1, session_id or "-")
-        return {"action": "block", "message": SPLIT_BLOCK}
+        return {"action": "block", "message": split_block_message(tasks)}
 
     @staticmethod
     def _turn_key(kwargs: Mapping[str, Any]) -> str:

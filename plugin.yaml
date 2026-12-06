@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.6
+version: 0.3.7
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -11,6 +11,10 @@ description: |
   this wording; a two-way version without the "ask" branch made the model call
   tool_search on under-specified requests. Rendered once per session and on
   compaction, so it lands in the cached prefix and never breaks the prompt cache.
+  The pre_tool_call guard refuses two shapes instead of the model's judgement: a
+  delegate_task whose tasks[] collapsed to one entry (or was padded with a placeholder),
+  and a `clarify` on a turn the router already classified as a split — measured as the
+  Qwen4 IQ2_M failure mode (clarify 0/5) on the A3 item.
   Text is overridable per profile via plugins.entries.tool-routing.settings.
   This plugin never touches a reply and never holds the stream.
 manifest_version: 2
@@ -40,6 +44,14 @@ config_schema:
     description: >-
       Character ceiling for the rendered block. Clamped to 1-4000 (core's own cap);
       a block over the ceiling is truncated at a line boundary, never dropped.
+  ask_guard:
+    type: bool
+    default: true
+    description: >-
+      Refuse a `clarify` on a turn the router already classified as a split (delegate_parallel),
+      once per turn, and tell the model to call delegate_task with the two items instead.
+      Measured failure mode of Qwen4-35B-A3B IQ2_M on the A3 battery item (clarify 0/5, while
+      the named-tool variant A3b is 5/5). Only active while router_enabled is on.
   router_enabled:
     type: bool
     default: false

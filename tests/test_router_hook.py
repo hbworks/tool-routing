@@ -575,8 +575,6 @@ class RegisterTests(unittest.TestCase):
         self.assertIsNone(router_hook.register(Ctx()))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SplitGuardTests(unittest.TestCase):
@@ -601,6 +599,20 @@ class SplitGuardTests(unittest.TestCase):
         self.assertEqual(verdict["action"], "block")
         self.assertIn("two", verdict["message"])
         self.assertIn("delegate_task", verdict["message"])
+
+    def test_the_block_names_the_shape_the_model_sent(self):
+        # Measured 2026-12-07: three identical 1-task calls survived a shape-agnostic message,
+        # so the message must say what it actually received.
+        verdict = self.call()
+        self.assertIn("you sent 1 task", verdict["message"])
+        self.assertTrue(verdict["message"].startswith("Rejected: you sent 1 task"))
+
+    def test_a_string_encoded_tasks_array_is_named(self):
+        verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})
+        self.assertIn("you sent `tasks` as str", verdict["message"])
+
+    def test_a_missing_tasks_array_is_named(self):
+        self.assertIn("you sent no `tasks` array", self.call(args={})["message"])
 
     def test_the_retry_with_two_tasks_passes(self):
         self.call()
@@ -691,3 +703,78 @@ class SplitGuardTests(unittest.TestCase):
         hook = router_hook.RouterHook(get_config=config(router_enabled=False))
         self.assertIsNone(hook.on_pre_tool_call(tool_name="delegate_task", session_id="s",
                                                 task_id="t", args={"tasks": [{"goal": "a"}]}))
+
+class AskGuardTests(unittest.TestCase):
+    """pre_tool_call: a split turn that ends in `clarify` is redirected once.
+
+    Measured 2026-12-07 (agent2 battery, IQ2_M): the A3 request ("2つの子エージェントに
+    分けて並列で走らせて") is answered with `clarify` 0/5, while the same model builds a
+    correct two-task call when the tool is named (A3b 5/5). The guard keys off the router's
+    own per-turn verdict, so it cannot touch the ask_user class.
+    """
+
+    def setUp(self):
+        self.hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        self.hook.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                                  user_message="2つに分けて並列で")
+
+    def ask(self, **kwargs):
+        payload = {"tool_name": "clarify", "session_id": "s1", "task_id": "t1",
+                   "turn_id": "t1", "args": {"question": "どちらから?"}}
+        payload.update(kwargs)
+        return self.hook.on_pre_tool_call(**payload)
+
+    def test_clarify_on_a_split_turn_is_blocked_with_a_delegate_instruction(self):
+        verdict = self.ask()
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("delegate_task", verdict["message"])
+        self.assertIn("two", verdict["message"])
+        self.assertNotIn("dummy", verdict["message"])
+
+    def test_a_second_clarify_is_let_through(self):
+        self.ask()
+        self.assertIsNone(self.ask())
+
+    def test_clarify_without_a_split_verdict_passes(self):
+        fresh = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "ask_user", {"ask_user": 0.9}))
+        fresh.on_pre_llm_call(session_id="s2", task_id="t2", turn_id="t2",
+                              user_message="どっちのブランチで作業する?")
+        self.assertIsNone(fresh.on_pre_tool_call(
+            tool_name="clarify", session_id="s2", task_id="t2", turn_id="t2",
+            args={"question": "?"}))
+
+    def test_clarify_on_a_later_turn_passes(self):
+        self.assertIsNone(self.ask(turn_id="t9", task_id="t9"))
+
+    def test_router_disabled_never_blocks_clarify(self):
+        off = router_hook.RouterHook(get_config=config(router_enabled=False))
+        self.assertIsNone(off.on_pre_tool_call(
+            tool_name="clarify", session_id="s3", task_id="t3", turn_id="t3", args={}))
+
+    def test_ask_guard_off_lets_the_question_through(self):
+        off = router_hook.RouterHook(
+            get_config=config(router_enabled=True, ask_guard=False),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        off.on_pre_llm_call(session_id="s4", task_id="t4", turn_id="t4",
+                            user_message="2つに分けて並列で")
+        self.assertIsNone(off.on_pre_tool_call(
+            tool_name="clarify", session_id="s4", task_id="t4", turn_id="t4", args={}))
+
+    def test_a_delegate_task_is_still_judged_by_the_shape_guard(self):
+        # The clarify branch must not swallow the existing guard.
+        verdict = self.hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s1", task_id="t1", turn_id="t1",
+            args={"tasks": [{"goal": "a"}]})
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("two", verdict["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
