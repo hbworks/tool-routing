@@ -59,13 +59,25 @@ MAX_TIMEOUT_S = 60.0
 
 QUESTION = "action"
 
+#: The four classes. Wording is the calibration lever, not the threshold: on d1-3b the
+#: probabilities are deterministic (same text, same number, spread 0.000 over 5 repeats),
+#: so a 28-prompt fixture set plus 7 held-out prompts decides it. This wording moved the
+#: traps down (H5 0.680→0.183 "並列でリクエストを投げるコード", H8 0.630→0.247 "順番に流して")
+#: and the three-way split up (R05 0.551→0.862), which leaves the 0.65 gate with a 0.44
+#: margin instead of 0.20 (measured 2026-12-06).
 INSTRUCTIONS = "この依頼に対して、エージェントは最初にどの種類の行動を取るべきか。"
 
 CRITERIA = {
-    "delegate_parallel": "互いに依存しない2つ以上の下請け作業に分けられる。子エージェントに並列で振る。",
-    "single_tool": "ツールを1回呼べば足りる。名前・引数・対象が依頼文から決まる。",
+    "delegate_parallel": (
+        "依頼の中で、別々のエージェントに同時に任せられる独立した作業が2つ以上ある"
+        "（最後に1つにまとめる作業が付いていても該当）。作業の対象は依頼文から特定できる。"),
+    "single_tool": (
+        "ツールを1回呼べば足りる。名前・引数・対象が依頼文から決まる。"
+        "順番に流す1本の手順（ビルドしてからテスト）もここ。"),
     "ask_user": "宛先・対象・対象物・数量など、ユーザーしか持たない事実が足りない。先に聞く。",
-    "do_directly": "ツールを使わず、その場の知識で答える。説明・定義・比較。",
+    "do_directly": (
+        "ツールを使わず、その場の知識で答える。説明・定義・比較・コード例の提示。"
+        "「並列」が題材として出てくるだけならここ。"),
 }
 
 #: English imperative, one paragraph, naming the tools to call and not to call.
@@ -94,8 +106,14 @@ SPLIT_BLOCK = (
 )
 
 #: Goals that pad the array without doing work. A literal placeholder is the tell
-#: (measured 2026-12-06: a third entry whose goal was the word "dummy").
-FILLER_GOALS = frozenset({"", "-", "...", "…", "dummy", "tbd", "n/a", "na", "none", "placeholder", "filler"})
+#: (measured 2026-12-06 twice: a third entry whose goal was "dummy", and one that was
+#: "unused"). The list stays a denylist on purpose — a length test would reject terse
+#: real goals, and a slipped placeholder only costs one idle child, not a wrong split.
+FILLER_GOALS = frozenset({
+    "", "-", "...", "…", "dummy", "unused", "spare", "extra", "noop", "no-op", "skip",
+    "null", "nil", "tbd", "n/a", "na", "none", "placeholder", "filler",
+    "ダミー", "未使用", "不要", "なし",
+})
 
 
 def _has_filler(tasks: list) -> bool:

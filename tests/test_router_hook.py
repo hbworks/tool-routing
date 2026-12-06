@@ -605,11 +605,23 @@ class SplitGuardTests(unittest.TestCase):
 
     def test_a_filler_entry_is_blocked_and_the_real_retry_passes(self):
         # Measured 2026-12-06: the model split correctly, then padded the array with a
-        # third task whose goal was the literal word "dummy".
-        verdict = self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}, {"goal": "dummy"}]})
-        self.assertEqual(verdict["action"], "block")
-        self.assertIn("filler", verdict["message"])
-        self.assertIsNone(self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
+        # third task whose goal was the literal word "dummy" (and once "unused").
+        for filler in ("dummy", "unused"):
+            fresh = router_hook.RouterHook(
+                get_config=config(router_enabled=True),
+                poster=lambda url, payload, timeout, api_key="": reply(
+                    "delegate_parallel", {"delegate_parallel": 0.9}))
+            fresh.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                                  user_message="2つに分けて並列で")
+            verdict = fresh.on_pre_tool_call(tool_name="delegate_task", session_id="s1",
+                                            task_id="t1", turn_id="t1",
+                                            args={"tasks": [{"goal": "a"}, {"goal": "b"},
+                                                            {"goal": filler}]})
+            self.assertEqual(verdict["action"], "block", filler)
+            self.assertIn("filler", verdict["message"])
+            self.assertIsNone(fresh.on_pre_tool_call(tool_name="delegate_task", session_id="s1",
+                                                    task_id="t1", turn_id="t1",
+                                                    args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
 
     def test_a_string_encoded_array_is_blocked_and_the_shape_is_shown(self):
         verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})

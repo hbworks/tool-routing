@@ -108,11 +108,11 @@ hermes config set plugins.entries.tool-routing.settings.text_file '~/prompt/tool
 ```bash
 # 新しく入れる場合（clone → 有効化 → テスト）
 hp get hbworks/tool-routing -p <profile> --test \
-    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.7
+    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.65
 
 # すでに手元にある場合
 hp install tool-routing -p <profile> --enable \
-    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.7
+    --set router_enabled=true --set router_model=d1-3b --set router_threshold=0.65
 hp status -p <profile>         # link 先と enabled/disabled を確認
 hp reload tool-routing -p <profile>   # フックのコードを変えたとき
 hp logs tool-routing -p <profile>     # 起動時のログ（loaded ... key=set など）
@@ -226,7 +226,7 @@ register(ctx)
 | `router_model` | `""` | 複数モデルを載せるサーバでは必須（LM Studio / Splash） |
 | `router_api_key_env` | `LM_API_KEY` | トークンの環境変数名 |
 | `router_api_key_file` | `""` | 環境変数が未設定の場合に読む dotenv ファイルを明示（未指定なら profile の `.env`、次に `~/.hermes/.env`） |
-| `router_threshold` | 0.5 | `probabilities[choice]` に対する閾値。**0.7 推奨**（0.5 では hard negative を誤爆） |
+| `router_threshold` | 0.5 | `probabilities[choice]` に対する閾値。**0.65 推奨**（下げる前に criteria の文言を直す: 0.5 では「並列でリクエストを投げるコード」等の hard negative を誤爆する） |
 | `router_timeout_s` | 2.0 | タイムアウトは「何もしない」であってエラーではない |
 | `router_context` | true | 直前のユーザー依頼・アシスタント応答を分類 state に加える。false なら今回の依頼文だけを分類 |
 | `router_context_trigger_chars` | 30 | **この字数以下の依頼だけ**前置する。0 は常時前置（旧挙動） |
