@@ -74,10 +74,11 @@ CRITERIA = {
 HINT = (
     "Routing check: this request splits into independent subtasks "
     "(router: delegate_parallel, p={prob:.2f}).\n"
-    "Call `delegate_task` **once**, with `tasks` containing **two** entries — one per subtask, each goal "
-    "self-contained. A single-entry `tasks` array is wrong and will be rejected: split the request into "
-    "its two named halves.\n"
-    "Do not use `kanban_*` or `todo_list`, and do not do the subtasks yourself."
+    "Call `delegate_task` **once, before any other tool**, with `tasks` containing **two** entries — "
+    "one per subtask. Do not read the repository first: put that reconnaissance inside each goal "
+    "(e.g. \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
+    "A single-entry `tasks` array is wrong and will be rejected. Do not call terminal, read_file or "
+    "execute_code yourself, and do not do the subtasks yourself."
 )
 
 #: Returned by the pre_tool_call guard when the model collapses the split into one task.
@@ -515,12 +516,13 @@ class RouterHook:
         return {"context": hint}
 
     def on_pre_tool_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
-        """Block a one-task ``delegate_task`` on a turn the router called a split.
+        """Block a ``delegate_task`` whose ``tasks`` array is not exactly two entries.
 
         This is the constraint the plugin's own tool could not carry: a plugin handler
         never receives ``parent_agent``, so it cannot delegate, but it can refuse a
-        call that collapses the split into one task. One block per turn — the retry
-        with two tasks passes.
+        call that collapses the split into one task — or pads it with a filler third
+        entry (measured 2026-12-06: a "dummy" third task slipped past the ``< 2`` test).
+        One block per turn — the retry with two tasks passes.
         """
         if not self.enabled():
             return None
@@ -534,7 +536,7 @@ class RouterHook:
             return None
         args = kwargs.get("args")
         tasks = args.get("tasks") if isinstance(args, Mapping) else None
-        if isinstance(tasks, list) and len(tasks) >= 2:
+        if isinstance(tasks, list) and len(tasks) == 2:
             return None
         key = (session_id, turn)
         count = self._blocked.get(key, 0)
