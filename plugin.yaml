@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.1
+version: 0.3.2
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three

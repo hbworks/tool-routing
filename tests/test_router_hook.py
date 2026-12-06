@@ -596,6 +596,21 @@ class SplitGuardTests(unittest.TestCase):
         self.call()
         self.assertIsNone(self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
 
+    def test_three_real_tasks_pass(self):
+        # A request that names three subtasks (bench item R05: one article per agent)
+        # must not be blocked — forcing it to two silently drops one.
+        verdict = self.call(args={"tasks": [{"goal": "article one"}, {"goal": "article two"},
+                                           {"goal": "article three"}]})
+        self.assertIsNone(verdict)
+
+    def test_a_filler_entry_is_blocked_and_the_real_retry_passes(self):
+        # Measured 2026-12-06: the model split correctly, then padded the array with a
+        # third task whose goal was the literal word "dummy".
+        verdict = self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}, {"goal": "dummy"}]})
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("filler", verdict["message"])
+        self.assertIsNone(self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
+
     def test_a_string_encoded_array_is_blocked_and_the_shape_is_shown(self):
         verdict = self.call(args={"tasks": '[{"goal": "a"}, {"goal": "b"}]'})
         self.assertEqual(verdict["action"], "block")

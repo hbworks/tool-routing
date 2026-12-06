@@ -74,21 +74,41 @@ CRITERIA = {
 HINT = (
     "Routing check: this request splits into independent subtasks "
     "(router: delegate_parallel, p={prob:.2f}).\n"
-    "Call `delegate_task` **once, before any other tool**, with `tasks` containing **two** entries — "
-    "one per subtask. Do not read the repository first: put that reconnaissance inside each goal "
+    "Call `delegate_task` **once, before any other tool**, with one `tasks` entry per subtask the "
+    "request names — two entries for a two-way split, three for a three-way. Do not pad the array "
+    "with a filler entry. Do not read the repository first: put that reconnaissance inside each goal "
     "(e.g. \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
-    "A single-entry `tasks` array is wrong and will be rejected. Do not call terminal, read_file or "
-    "execute_code yourself, and do not do the subtasks yourself."
+    "Do not call terminal, read_file or execute_code yourself, and do not do the subtasks yourself."
 )
 
 #: Returned by the pre_tool_call guard when the model collapses the split into one task.
 SPLIT_BLOCK = (
-    "Rejected: this request needs TWO independent subtasks, and `tasks` was not a JSON array of two "
-    "objects (a string-encoded array does not count). Call `delegate_task` again with exactly this shape:"
+    "Rejected: this request names several independent subtasks, and `tasks` must be a JSON array "
+    "holding one object per subtask — at least two, and no filler entry to pad the array (a "
+    "string-encoded array does not count). Call `delegate_task` again with one entry per subtask the "
+    "request names — two entries for a two-way split, three for a three-way — in this shape:"
     '\n"tasks": [{"goal": "<first subtask>", "context": "<paths>"}, '
     '{"goal": "<second subtask>", "context": "<paths>"}]\n'
-    "One task is not enough and you must not do the work yourself."
+    "Collapsing the split into one task, or padding it with a placeholder, is not allowed — and you "
+    "must not do the work yourself."
 )
+
+#: Goals that pad the array without doing work. A literal placeholder is the tell
+#: (measured 2026-12-06: a third entry whose goal was the word "dummy").
+FILLER_GOALS = frozenset({"", "-", "...", "…", "dummy", "tbd", "n/a", "na", "none", "placeholder", "filler"})
+
+
+def _has_filler(tasks: list) -> bool:
+    """True when a task only pads the array — its goal is a bare placeholder.
+
+    Only literal placeholders count. Length is not a criterion: a real subtask can be
+    terse ("a"), and a length test would reject it (the test fixtures use those).
+    """
+    for task in tasks:
+        goal = task.get("goal") if isinstance(task, Mapping) else None
+        if isinstance(goal, str) and goal.strip().lower().rstrip(".:") in FILLER_GOALS:
+            return True
+    return False
 
 #: How often one turn may be blocked before the call is let through, so a model that
 #: keeps the wrong shape still finishes instead of looping.
@@ -516,13 +536,15 @@ class RouterHook:
         return {"context": hint}
 
     def on_pre_tool_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
-        """Block a ``delegate_task`` whose ``tasks`` array is not exactly two entries.
+        """Block a ``delegate_task`` that collapsed the split or padded it with a placeholder.
 
         This is the constraint the plugin's own tool could not carry: a plugin handler
         never receives ``parent_agent``, so it cannot delegate, but it can refuse a
-        call that collapses the split into one task — or pads it with a filler third
-        entry (measured 2026-12-06: a "dummy" third task slipped past the ``< 2`` test).
-        One block per turn — the retry with two tasks passes.
+        call that collapses the split into one task, or that pads a two-way split with
+        a filler third entry (measured 2026-12-06: a goal that read ``"dummy"``).
+        Three-or-more real tasks are legitimate (a request that names three subtasks),
+        so the arity test is ``>= 2`` rather than ``== 2``. One block per turn — the
+        retry with real tasks passes.
         """
         if not self.enabled():
             return None
@@ -536,7 +558,7 @@ class RouterHook:
             return None
         args = kwargs.get("args")
         tasks = args.get("tasks") if isinstance(args, Mapping) else None
-        if isinstance(tasks, list) and len(tasks) == 2:
+        if isinstance(tasks, list) and len(tasks) >= 2 and not _has_filler(tasks):
             return None
         key = (session_id, turn)
         count = self._blocked.get(key, 0)
