@@ -225,7 +225,7 @@ A3（「2つに分けて並列で」）は節では直らない（上記）。�
 
 **Q4 は main-20 の委譲が1件ゲートを割る**（境界確率が弱い）。Q8 に替えると 5/5 に戻り、hard-negative のラベルも 4/8→5/8。H8 は Q8 では `do_directly` p=.372（誤注入なし）。
 
-buddy の `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `router_model: d1-3b`）** で、実セッションでも注入を確認済み（長文 p=.802 / 15字の追撃 p=.932 → `delegate_task[2]` が2回＝子4）。旧経路の llama-server `:8080` は停止し、ローカルの GGUF コピーも削除済み。ローカル実測の詳細は gitignore 対象 `docs/d1-router-measurement.md` に記載。
+実運用プロファイルの `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `router_model: d1-3b`）** で、実セッションでも注入を確認済み（長文 p=.802 / 15字の追撃 p=.932 → `delegate_task[2]` が2回＝子4）。旧経路の llama-server `:8080` は停止し、ローカルの GGUF コピーも削除済み。ローカル実測の詳細は gitignore 対象 `docs/d1-router-measurement.md` に記載。
 
 そのターンだけ `pre_tool_call` が**分割を強制**する（`route` を切り替える2つ目の口）:
 

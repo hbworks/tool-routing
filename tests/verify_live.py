@@ -1,7 +1,7 @@
 """Live end-to-end check for tool-routing: a real session, a real model, core's own log.
 
 Why the CLI and not an in-process probe: the section is rendered through the plugin
-host when the profile sets ``plugins.isolation: host`` (buddy does), and only the real
+host when the profile sets ``plugins.isolation: host`` (the live profile does), and only the real
 CLI entry point wires that host's interpreter — an ad-hoc ``python -c`` import of the
 core renders it in a process whose ``sys.path`` the host does not share.
 
@@ -11,7 +11,7 @@ What it proves:
    that very session id — i.e. the section reached the built system prompt.
 
 Run (needs a reachable model for the profile; the turn is trivial):
-  ~/.hermes/hermes-agent/venv/bin/python tests/verify_live.py buddy
+  ~/.hermes/hermes-agent/venv/bin/python tests/verify_live.py <profile>
 
 Exits non-zero when the section is not in that session's prompt, so a profile where
 the plugin is missing, disabled, or erroring never looks green.

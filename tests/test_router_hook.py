@@ -685,7 +685,7 @@ class SplitGuardTests(unittest.TestCase):
         self.assertIsNone(verdict)
 
     def test_a_third_task_for_a_two_item_request_is_blocked(self):
-        # The live buddy run (2026-12-08) sent 3 tasks for a 2-item request; the third
+        # A live run (2026-12-08) sent 3 tasks for a 2-item request; the third
         # goal was a natural-language placeholder. The named count now catches it.
         verdict = self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}, {"goal": "c"}]})
         self.assertEqual(verdict["action"], "block")
@@ -912,7 +912,7 @@ class MachineMessageTests(unittest.TestCase):
 
     SAMPLES = (
         "CONTEXT: ワークスペース: /tmp/a3-smoke make test の結果は…",
-        '[Discussion: "Assistant, Buddy"] You are @buddy, one participant…',
+        '[Discussion: "Assistant, Reviewer"] You are @reviewer, one participant…',
         "[kanban] Task t_8d560f91 completed. Title: テスト実行: make test を並列で",
         "# Kanban task t_12945758: テスト実行: make test を走らせる",
         "[ASYNC DELEGATION BATCH COMPLETE — deleg_066ae8aa] A background fan-out unit…",
