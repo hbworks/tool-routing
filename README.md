@@ -135,7 +135,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・142件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・149件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
@@ -143,7 +143,25 @@ hermes plugins validate ~/Dev/git/hermes-plugins/tool-routing
 
 # 3. 実プロファイル（実際に1ターン走らせ、core のログで確認。モデル到達が必要）
 ~/.hermes/hermes-agent/venv/bin/python tests/verify_live.py <profile>
+
+# 4. 入力の監査（そのプロファイルの state.db を読む。CI では回さない）
+~/.hermes/hermes-agent/venv/bin/python tests/audit_traffic.py <profile> --since 2026-12-08T03:28
 ```
+
+`audit_traffic.py` は「ルーターが**扱ってはいけない行**を扱ったか」だけを見る。判定は core 側の
+構造（`sessions.source` / `messages.display_kind`）に置き、このプラグインの prefix リストとは
+独立させる（同じ述語で判定すると、リストの漏れをリストで検査する循環になる）。
+
+| | 条件 | 判定 |
+|---|---|---|
+| **V1** | `source ∈ {bot_room, kanban}` または `display_kind` 非NULL なのにヒントが入っている | 窓内で >0 なら **exit 1** |
+| **V2** | `source='subagent'` かつ `max_spawn_depth<=1` なのにヒントが入っている | 同上（depth>1 なら info） |
+| 情報 | 窓内の行数・注入数・all-time の注入数 | 表示のみ |
+
+根拠は `messages.api_content`。`pre_llm_call` のヒントはユーザーメッセージに追記されるので、
+`content` には出ないが DB には残る。窓（`--since`、既定7日）は必須で、修正前の履歴は窓の外に置く。
+ヒント文を変えてマーカーが1件も当たらなくなった場合は、**0件ではなく exit 2** で止まる
+（壊れた物差しが「clean」を返さないように）。
 
 `verify_live.py` は core がそのセッションについて出す次の1行を探す。無ければ **exit 1**:
 
