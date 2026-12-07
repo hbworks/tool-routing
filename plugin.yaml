@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.12
+version: 0.3.13
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -19,6 +19,9 @@ description: |
   the final summary), and a `clarify` on a turn the router already classified as a split
   — measured as the Qwen4 IQ2_M failure mode (clarify 0/5) on the A3 item.
   Text is overridable per profile via plugins.entries.tool-routing.settings.
+  Generated rows (kanban notifications, Discussion turns, CONTEXT: blocks) and the
+  turns of delegate children that core leaves no room to spawn are left unclassified,
+  so the router only ever sees a request it could act on.
   This plugin never touches a reply and never holds the stream.
 manifest_version: 2
 provides_hooks:
@@ -156,3 +159,15 @@ config_schema:
       Only a line-start marker counts, so a request that mentions kanban or CONTEXT is
       still classified. false restores the previous behaviour.
 
+  skip_nested_turns:
+    type: bool
+    default: true
+    description: >-
+      Leave a delegate child's turn unclassified when core's delegation.max_spawn_depth
+      leaves it no room to spawn (default 1 = flat, so a child is a leaf). Telling a
+      leaf to call delegate_task only names a forbidden tool. Measured 2026-12-08 on the
+      live profile: 287 of 1,385 user rows came from child sessions, 6 of 104 injections
+      were child turns, and children made 0 delegate_task calls with 0 guard refusals.
+      The signal is platform=subagent, never parent_session_id (core also stamps a
+      parent on resume/branch) and an unreadable depth falls back to routing as before.
+      false restores the previous behaviour.

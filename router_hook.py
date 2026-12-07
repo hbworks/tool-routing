@@ -286,6 +286,12 @@ STATE_LIMIT = 512
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
 
+#: The platform value core stamps on a delegate child (``agent/subagents/spawn.py:319``).
+#: Preferred over ``parent_session_id``, which is ALSO set when a main session is resumed
+#: or branched (``hermes_cli/cli_commands_mixin.py:698,782``): keying on it would silently
+#: stop routing every resumed conversation.
+_CHILD_PLATFORM = "subagent"
+
 #: Line-start markers of a user-role row that is not a user's request: a generated
 #: notification, or a context block another component prepended. Measured on the live
 #: profile 2026-12-08 over 1,385 user rows — CONTEXT: 254, [Discussion: 53, [kanban] 31,
@@ -318,6 +324,28 @@ def machine_prefix(message: Any) -> str:
 def is_machine_message(message: Any) -> bool:
     """True when the row is a generated notification/context block, not a request."""
     return bool(machine_prefix(message))
+
+
+def _core_max_spawn_depth() -> Any:
+    """``delegation.max_spawn_depth`` — core's cap on how deep a spawn tree may go.
+
+    Core's authority is ``agent/subagents/config.py:_get_max_spawn_depth``, which
+    defaults to ``MAX_DEPTH = 1`` (flat: parent at depth 0 -> child at depth 1, the child
+    is a leaf) and floors anything lower at 1. That module is a *private* core import
+    (``hermes plugins validate`` flags it, catalog rule 9), so the same key is read from
+    the config layer instead, which is a documented plugin surface and is cached on the
+    file signature. Keep the default and the floor in step with core if it changes.
+
+    Imported at call time: a host without the config layer must degrade to the previous
+    behaviour (route everything), never to a silent skip.
+    """
+    from hermes_cli.config import load_config_readonly
+    delegation = (load_config_readonly() or {}).get("delegation") or {}
+    try:
+        depth = int(delegation.get("max_spawn_depth", 1))
+    except (TypeError, ValueError):
+        return 1
+    return max(1, depth)
 
 #: Current messages longer than this are classified alone even when a previous
 #: exchange exists. Measured 2026-11-29 (38 rows, one run each): prepending the
@@ -531,9 +559,11 @@ class RouterHook:
         self,
         get_config: Optional[Callable[[str, Any], Any]] = None,
         poster: Optional[Callable[..., Any]] = None,
+        max_depth_loader: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._get_config = get_config
         self._post = poster or post_json
+        self._max_depth = max_depth_loader or _core_max_spawn_depth
         self._warned: set[str] = set()
         self._last: dict[str, str] = {}
         #: session_id -> turn key of the turn the router flagged as "split in two".
@@ -597,6 +627,24 @@ class RouterHook:
     def skip_machine(self) -> bool:
         """Whether generated notifications/context blocks go unclassified (default on)."""
         return as_bool(self._setting("skip_machine_messages", True), True)
+
+    def skip_nested(self) -> bool:
+        """Whether a turn that cannot delegate is left unclassified (default on)."""
+        return as_bool(self._setting("skip_nested_turns", True), True)
+
+    def max_spawn_depth(self) -> Optional[int]:
+        """Core's spawn-depth cap, or ``None`` when it cannot be read.
+
+        ``None`` means "unknown", and the caller treats that as "can delegate": the
+        previous behaviour, not a silent skip, is the safe degradation.
+        """
+        try:
+            return int(self._max_depth())
+        except Exception as exc:
+            self._warn_once(
+                "depth:%s" % type(exc).__name__,
+                "could not read delegation.max_spawn_depth (%s); routing child turns as before" % exc)
+            return None
 
     def context_trigger_chars(self) -> int:
         """Longest current message that still gets the previous exchange (0 = always)."""
@@ -734,6 +782,17 @@ class RouterHook:
         message = kwargs.get("user_message") or ""
         if not isinstance(message, str):
             return None
+        # A delegate child at the leaf depth cannot call delegate_task at all, so the
+        # only thing this turn could get is an instruction to call a forbidden tool.
+        # Measured 2026-12-08 on the live profile: max_spawn_depth=1, 6 of 104 injections
+        # were child turns, and children made 0 delegate_task calls (0 guard refusals).
+        # `platform` is the signal, not `parent_session_id` (also set on resume/branch).
+        if self.skip_nested() and str(kwargs.get("platform") or "") == _CHILD_PLATFORM:
+            depth = self.max_spawn_depth()
+            if depth is not None and depth <= 1:
+                logger.info("tool-routing: subagent turn at max_spawn_depth=%d cannot delegate — "
+                            "not classified (session=%s)", depth, session_id or "-")
+                return None
         # One unpacked user message can reach this hook twice (retry, resume); the
         # second injection would only repeat the same paragraph. Scoped to the turn:
         # keyed by the message alone, a user who repeats the same request in a later

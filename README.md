@@ -135,7 +135,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・136件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・142件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
@@ -247,6 +247,7 @@ register(ctx)
 | `router_context_trigger_chars` | 30 | **この字数以下の依頼だけ**前置する。0 は常時前置（旧挙動） |
 | `router_context_chars` | 240 | 直前の各メッセージから分類 state に含める文字数。超過分は末尾を省略 |
 | `skip_machine_messages` | true | kanban 通知・Discussion・`CONTEXT:` 等の**生成物を分類しない**（実測: user行 1,385件中369件が該当。分割語を含むユニーク45件のうち37件が機械生成で、kanban タイトルは p=.52〜.63 とゲート直下）。行頭マーカーだけを見るので、kanban や CONTEXT を話題にした依頼は通常どおり分類される |
+| `skip_nested_turns` | true | 委譲できない子ターンを分類しない。core の `delegation.max_spawn_depth`（既定1＝flat で子は leaf）で決まり、信号は `platform=subagent`（`parent_session_id` は resume/branch でも立つので使わない）。実測: 子セッション由来の user 行 287/1,385、子での注入 6/104、子の `delegate_task` 呼び出し 0・ガード拒否 0。depth が読めないときは旧挙動（分類する） |
 
 **落とし穴（実測）**
 

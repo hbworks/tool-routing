@@ -972,5 +972,79 @@ class MachineMessageTests(unittest.TestCase):
         self.assertTrue(router_hook.is_machine_message("  \n[kanban] done"))
 
 
+class NestedTurnTests(unittest.TestCase):
+    """A child at the leaf depth cannot delegate, so it must not be told to.
+
+    Core defaults to ``delegation.max_spawn_depth = 1`` (flat: parent 0 -> child 1, the
+    child is a leaf; ``agent/subagents/config.py``). Measured on the live profile
+    2026-12-08: 287 of 1,385 user rows arrived from child sessions, 6 of 104 injections
+    were child turns, and children made 0 delegate_task calls with 0 guard refusals —
+    those 6 hints named a tool the child could not call.
+
+    The signal is ``platform == "subagent"`` (``agent/subagents/spawn.py:319``), NOT
+    ``parent_session_id``: core also stamps a parent on resume and branch
+    (``hermes_cli/cli_commands_mixin.py:698,782``), so keying on it would silence every
+    resumed conversation. That inverse case is pinned below.
+    """
+
+    def hook(self, depth=1, **settings):
+        called = []
+
+        def poster(url, payload, timeout, api_key=""):
+            called.append(payload)
+            return reply("delegate_parallel", {"delegate_parallel": 0.9})
+
+        def loader():
+            if isinstance(depth, Exception):
+                raise depth
+            return depth
+
+        settings.setdefault("router_enabled", True)
+        return (router_hook.RouterHook(get_config=config(**settings), poster=poster,
+                                       max_depth_loader=loader), called)
+
+    def test_a_leaf_child_turn_is_not_classified(self):
+        hook, called = self.hook(depth=1)
+        self.assertIsNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="2つに分けて並列で", platform="subagent"))
+        self.assertEqual(called, [])
+
+    def test_a_child_turn_is_classified_when_core_allows_nested_spawning(self):
+        hook, called = self.hook(depth=2)
+        self.assertIsNotNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="2つに分けて並列で", platform="subagent"))
+        self.assertEqual(len(called), 1)
+
+    def test_a_resumed_main_session_is_still_classified(self):
+        # The trap: resume/branch sets parent_session_id on a depth-0 session.
+        hook, called = self.hook(depth=1)
+        self.assertIsNotNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="2つに分けて並列で", platform="cli",
+            parent_session_id="old-session-id"))
+        self.assertEqual(len(called), 1)
+
+    def test_an_unreadable_depth_keeps_the_previous_behaviour(self):
+        hook, called = self.hook(depth=RuntimeError("no config"))
+        self.assertIsNotNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="2つに分けて並列で", platform="subagent"))
+        self.assertEqual(len(called), 1)
+
+    def test_the_skip_can_be_turned_off(self):
+        hook, called = self.hook(depth=1, skip_nested_turns=False)
+        self.assertIsNotNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="2つに分けて並列で", platform="subagent"))
+        self.assertEqual(len(called), 1)
+
+    def test_a_skipped_child_turn_never_arms_the_guard(self):
+        # No injection means no `_forced`, so a later delegate_task is not judged by the
+        # split guard — the behaviour the child already has today (0 refusals).
+        hook, _ = self.hook(depth=1)
+        hook.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
+                             user_message="2つに分けて並列で", platform="subagent")
+        self.assertIsNone(hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s1", task_id="t1", turn_id="t1",
+            args={"tasks": [{"goal": "only one"}]}))
+
+
 if __name__ == "__main__":
     unittest.main()
