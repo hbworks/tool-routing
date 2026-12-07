@@ -95,9 +95,10 @@ HINT = (
     "Routing check: this request splits into independent subtasks "
     "(router: delegate_parallel, p={prob:.2f}).\n"
     "Call `delegate_task` **once, before any other tool**, with one `tasks` entry per subtask the "
-    "request names — two entries for a two-way split, three for a three-way. Do not pad the array "
-    "with a filler entry. Do not read the repository first: put that reconnaissance inside each goal "
-    "(e.g. \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
+    "request names — two entries for a two-way split, three for a three-way. The final summary is "
+    "your job: do not add an entry for it. Do not pad the array with a filler entry, and never add "
+    "a task whose goal says it has no work. Do not read the repository first: put that reconnaissance "
+    "inside each goal (e.g., \"まずリポジトリのテスト構成を確認し、その上で…\").\n"
     "Do not call terminal, read_file or execute_code yourself, and do not do the subtasks yourself. "
     "If the call comes back rejected, correct its shape and call it again — that retry is expected."
 )
@@ -121,14 +122,21 @@ SPLIT_BLOCK = (
 )
 
 
-def split_block_message(tasks: Any) -> str:
+def split_block_message(tasks: Any, named: Optional[int] = None) -> str:
     """``SPLIT_BLOCK`` prefixed with the shape the model actually sent.
 
-    Measured 2026-12-07 (real session, IQ2_M): three identical ``delegate_task`` calls with
-    one task, then the block limit expired — a message that only described the correct shape
-    did not move it. Naming the observed shape ("you sent 1 task") is the part that was
-    missing, and it costs one string.
+    When ``named`` is known (the request said "2つ"/"3本"/"two"), an over-split gets a
+    count-specific message instead: the model added an entry the request did not name,
+    usually for the final summary. The measured 2026-12-07 note still applies to the
+    shape path: three identical 1-task calls survived a shape-agnostic message, so
+    naming the observed shape ("you sent 1 task") is what moved the model.
     """
+    if isinstance(tasks, list) and named is not None and len(tasks) > named:
+        return ("Rejected: you sent %d tasks but the request names %d work item%s — the final "
+                "summary is your job, so do not add an entry for it. Call `delegate_task` again "
+                "with exactly %d entries, one per work item the request names, in this shape:"
+                '\n"tasks": [{"goal": "<work item 1>", "context": "<paths>"}, …one per work item]\n'
+                % (len(tasks), named, "" if named == 1 else "s", named))
     if isinstance(tasks, list):
         usable = sum(1 for t in tasks
                      if isinstance(t, Mapping) and str(t.get("goal") or "").strip())
@@ -157,6 +165,39 @@ FILLER_GOALS = frozenset({
 _PLACEHOLDER_GOAL_RE = re.compile(r"^(todo|task\s*\d+)$", re.IGNORECASE)
 _TEMPLATE_MARKER_RE = re.compile(
     r"<[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+>|\{[A-Za-z][A-Za-z0-9]*(?:[ _-][A-Za-z0-9]+)+\}")
+
+#: Work-item counts a request can name. The pre_tool_call guard uses the first explicit
+#: count to reject an over-split ("2つ" + a third entry for the summary). Open-ended
+#: counts ("2件以上") and per-item suffixes ("1本ずつ") are not totals and are skipped.
+_JP_COUNT = {"二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+_EN_COUNT = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+_COUNT_RE = re.compile(r"(\d+)\s*(?:つ|件|本|個|項目)(以上|以下|程度|くらい|ずつ)?")
+_JP_COUNT_RE = re.compile(r"([二三四五六])\s*(?:つ|件|本|個|項目)(以上|以下|程度|くらい|ずつ)?")
+_EN_COUNT_RE = re.compile(r"\b(two|three|four|five|six)\b", re.IGNORECASE)
+
+
+def named_count(message: Any) -> Optional[int]:
+    """The work-item count a request names, or ``None``.
+
+    The first explicit count wins ("3本の記事を1本ずつ" is 3, not 1). Open-ended
+    counts ("2件以上") and per-item suffixes ("1本ずつ") are not totals, so they are
+    skipped. Japanese and English are both covered; a message with no count returns
+    ``None``, which means the guard cannot check the arity and stays out of the way.
+    """
+    if not isinstance(message, str):
+        return None
+    for pattern, mapping in ((_COUNT_RE, None), (_JP_COUNT_RE, _JP_COUNT)):
+        for match in pattern.finditer(message):
+            if match.group(2):
+                continue
+            token = match.group(1)
+            count = int(token) if mapping is None else mapping[token]
+            if 2 <= count <= 6:
+                return count
+    match = _EN_COUNT_RE.search(message)
+    if match:
+        return _EN_COUNT[match.group(1).lower()]
+    return None
 
 
 def _has_filler(tasks: list) -> bool:
@@ -437,6 +478,8 @@ class RouterHook:
         self._last: dict[str, str] = {}
         #: session_id -> turn key of the turn the router flagged as "split in two".
         self._forced: dict[str, str] = {}
+        #: session_id -> (turn, named work-item count) for the split turn.
+        self._request_count: dict[str, tuple[str, Optional[int]]] = {}
         #: (session_id, task_id) -> block count, so a retry is allowed but a loop is not.
         self._blocked: dict[tuple[str, str], int] = {}
         #: Same, for a `clarify` on a turn the router already flagged as a split.
@@ -642,6 +685,10 @@ class RouterHook:
             if len(self._forced) > 64:
                 self._forced.clear()
                 self._forced[session_id] = turn
+            count = named_count(message)
+            if len(self._request_count) > 64:
+                self._request_count.clear()
+            self._request_count[session_id] = (turn, count)
         logger.info("tool-routing: injected delegate_parallel hint (session=%s)", session_id or "-")
         return {"context": hint}
 
@@ -653,9 +700,12 @@ class RouterHook:
         call that collapses the split into one task, or that pads a two-way split with
         a filler third entry (measured 2026-12-06: a goal that read ``"dummy"``).
         Three-or-more real tasks are legitimate (a request that names three subtasks),
-        so the arity test is ``>= 2`` rather than ``== 2``. Up to
-        ``SPLIT_BLOCK_LIMIT`` blocks per turn — the retry with real tasks passes; the
-        limit lets a model that cannot fix the shape finish instead of looping.
+        so the arity test is ``>= 2`` rather than ``== 2``. When the request names an
+        explicit count ("2つ", "3本", "two"), a ``tasks`` array longer than that is also
+        blocked: the extra entry is usually the final summary, which belongs to the
+        parent. A request with no parseable count keeps the arity/filler checks only.
+        Up to ``SPLIT_BLOCK_LIMIT`` blocks per turn — the retry with real tasks passes;
+        the limit lets a model that cannot fix the shape finish instead of looping.
         """
         if not self.enabled():
             return None
@@ -683,8 +733,17 @@ class RouterHook:
             return None
         args = kwargs.get("args")
         tasks = args.get("tasks") if isinstance(args, Mapping) else None
+        stored_turn, named = self._request_count.get(session_id, ("", None))
+        if stored_turn != turn:
+            named = None
+        if isinstance(tasks, list) and named is not None and len(tasks) > named:
+            return self._split_block(session_id, turn, tasks, named=named)
         if isinstance(tasks, list) and len(tasks) >= 2 and not _has_filler(tasks):
             return None
+        return self._split_block(session_id, turn, tasks)
+
+    def _split_block(self, session_id: str, turn: str, tasks: Any,
+                     named: Optional[int] = None) -> Optional[dict[str, Any]]:
         key = (session_id, turn)
         count = self._blocked.get(key, 0)
         if count >= SPLIT_BLOCK_LIMIT:
@@ -697,7 +756,7 @@ class RouterHook:
         shape = f"{len(tasks)} task(s)" if isinstance(tasks, list) else type(tasks).__name__
         logger.info("tool-routing: blocked a delegate_task on a split turn (%s, attempt %d, session=%s)",
                     shape, count + 1, session_id or "-")
-        return {"action": "block", "message": split_block_message(tasks)}
+        return {"action": "block", "message": split_block_message(tasks, named=named)}
 
     @staticmethod
     def _turn_key(kwargs: Mapping[str, Any]) -> str:

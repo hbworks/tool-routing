@@ -50,6 +50,23 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(hook.threshold(), router_hook.DEFAULT_THRESHOLD)
 
 
+class NamedCountTests(unittest.TestCase):
+    def test_japanese_counts(self):
+        self.assertEqual(router_hook.named_count("2つに分けて並列で"), 2)
+        self.assertEqual(router_hook.named_count("3本の記事を1本ずつ別のエージェントに"), 3)
+        self.assertEqual(router_hook.named_count("2つの子エージェントに分けて"), 2)
+        self.assertEqual(router_hook.named_count("三つに分けて"), 3)
+
+    def test_english_counts(self):
+        self.assertEqual(router_hook.named_count("split into two parallel tasks"), 2)
+
+    def test_no_or_open_ended_count(self):
+        self.assertIsNone(router_hook.named_count("並列でお願い"))
+        self.assertIsNone(router_hook.named_count("2件以上に分けて"))
+        self.assertIsNone(router_hook.named_count("1本ずつ別のエージェントに"))
+        self.assertIsNone(router_hook.named_count(None))
+
+
 class ParseTests(unittest.TestCase):
     def test_reads_the_chosen_labels_probability(self):
         self.assertEqual(router_hook.parse_decision(reply("delegate_parallel", {"delegate_parallel": 0.84})),
@@ -82,6 +99,11 @@ class HintTests(unittest.TestCase):
         self.assertIn("two", hint)
         self.assertNotIn("goal_a", hint)              # the plugin tool is gone
         self.assertIn("Do not", hint)
+
+    def test_the_hint_keeps_the_final_summary_in_the_parent(self):
+        hint = self.hook.hint_for("テストと README 更新を2つに分けて並列で")
+        self.assertIn("final summary", hint)
+        self.assertIn("do not add an entry", hint)
 
     def test_below_threshold_injects_nothing(self):
         self.hook._post = lambda url, payload, timeout, api_key='': reply("delegate_parallel", {"delegate_parallel": 0.4})
@@ -634,9 +656,25 @@ class SplitGuardTests(unittest.TestCase):
     def test_three_real_tasks_pass(self):
         # A request that names three subtasks (bench item R05: one article per agent)
         # must not be blocked — forcing it to two silently drops one.
-        verdict = self.call(args={"tasks": [{"goal": "article one"}, {"goal": "article two"},
-                                           {"goal": "article three"}]})
+        hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        hook.on_pre_llm_call(session_id="s3", task_id="t3", turn_id="t3",
+                             user_message="3本の記事を1本ずつ別のエージェントに要約させて")
+        verdict = hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s3", task_id="t3", turn_id="t3",
+            args={"tasks": [{"goal": "article one"}, {"goal": "article two"},
+                            {"goal": "article three"}]})
         self.assertIsNone(verdict)
+
+    def test_a_third_task_for_a_two_item_request_is_blocked(self):
+        # The live buddy run (2026-12-08) sent 3 tasks for a 2-item request; the third
+        # goal was a natural-language placeholder. The named count now catches it.
+        verdict = self.call(args={"tasks": [{"goal": "a"}, {"goal": "b"}, {"goal": "c"}]})
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("you sent 3 tasks but the request names 2 work items", verdict["message"])
+        self.assertIn("final summary", verdict["message"])
 
     def test_a_filler_entry_is_blocked_and_the_real_retry_passes(self):
         # Measured 2026-12-06: the model split correctly, then padded the array with a
@@ -647,7 +685,7 @@ class SplitGuardTests(unittest.TestCase):
                 poster=lambda url, payload, timeout, api_key="": reply(
                     "delegate_parallel", {"delegate_parallel": 0.9}))
             fresh.on_pre_llm_call(session_id="s1", task_id="t1", turn_id="t1",
-                                  user_message="2つに分けて並列で")
+                                  user_message="3つに分けて並列で")
             verdict = fresh.on_pre_tool_call(tool_name="delegate_task", session_id="s1",
                                             task_id="t1", turn_id="t1",
                                             args={"tasks": [{"goal": "a"}, {"goal": "b"},

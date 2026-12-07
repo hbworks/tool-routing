@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.8
+version: 0.3.9
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -11,10 +11,11 @@ description: |
   this wording; a two-way version without the "ask" branch made the model call
   tool_search on under-specified requests. Rendered once per session and on
   compaction, so it lands in the cached prefix and never breaks the prompt cache.
-  The pre_tool_call guard refuses two shapes instead of the model's judgement: a
+  The pre_tool_call guard refuses three shapes instead of the model's judgement: a
   delegate_task whose tasks[] collapsed to one entry (or was padded with a placeholder),
-  and a `clarify` on a turn the router already classified as a split — measured as the
-  Qwen4 IQ2_M failure mode (clarify 0/5) on the A3 item.
+  a delegate_task that exceeded the count the request names (usually a third entry for
+  the final summary), and a `clarify` on a turn the router already classified as a split
+  — measured as the Qwen4 IQ2_M failure mode (clarify 0/5) on the A3 item.
   Text is overridable per profile via plugins.entries.tool-routing.settings.
   This plugin never touches a reply and never holds the stream.
 manifest_version: 2

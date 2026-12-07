@@ -133,7 +133,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・120件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・125件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
@@ -199,8 +199,9 @@ buddy の `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `
 そのターンだけ `pre_tool_call` が**分割を強制**する（`route` を切り替える2つ目の口）:
 
 - ルーターが `delegate_parallel` と判定したターンに限り、`delegate_task` の `tasks` が
-  **2件以上の配列でない**、または**詰め物の項目を含む**（goal が `dummy` 等のプレースホルダ）
-  ときに **最大5回まで block** し、正しい引数の形をそのまま返す
+  **2件以上の配列でない**、または**詰め物の項目を含む**（goal が `dummy` 等のプレースホルダ）、
+  または**依頼文が「2つ」「3本」「two」などと件数を言っていて `tasks` がそれを超える**
+  （まとめ用の3件目など）ときに **最大5回まで block** し、正しい引数の形をそのまま返す
   （3件以上は正当な分割なので通す。「3本を1本ずつ別のエージェントに」を2件に締めると1本落ちる）
 - block は `(session_id, turn_id)` 単位。**次のターンには効かない**（ターンが変われば失効）
 - `tasks` を JSON 文字列で送る癖があるため（実測 5回中4回）、文言に
