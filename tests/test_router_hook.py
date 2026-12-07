@@ -60,6 +60,22 @@ class NamedCountTests(unittest.TestCase):
     def test_english_counts(self):
         self.assertEqual(router_hook.named_count("split into two parallel tasks"), 2)
 
+    def test_english_digit_counts(self):
+        # Review finding 2026-12-08: the digit form was missed, so "Split into 2 tasks"
+        # returned None and the over-split check never fired on it.
+        self.assertEqual(router_hook.named_count("Split into 2 tasks"), 2)
+        self.assertEqual(router_hook.named_count("Split into 3 files and compare them"), 3)
+        self.assertEqual(router_hook.named_count("split the work into 4 sub-tasks"), 4)
+
+    def test_english_digit_counts_need_a_work_item_noun(self):
+        # A bare number is not a total: "2" alone, a version, or a date must stay None.
+        self.assertIsNone(router_hook.named_count("do 2 of them in parallel"))
+        self.assertIsNone(router_hook.named_count("update to v2 tasks naming"))
+        self.assertIsNone(router_hook.named_count("10 tasks in parallel"))
+        # "each"/"apiece" is a per-item rate, like "ずつ": not a total.
+        self.assertIsNone(router_hook.named_count("2 tasks each"))
+        self.assertIsNone(router_hook.named_count("retry 3 times then compare"))
+
     def test_no_or_open_ended_count(self):
         self.assertIsNone(router_hook.named_count("並列でお願い"))
         self.assertIsNone(router_hook.named_count("2件以上に分けて"))
@@ -676,6 +692,24 @@ class SplitGuardTests(unittest.TestCase):
         self.assertIn("you sent 3 tasks but the request names 2 work items", verdict["message"])
         self.assertIn("final summary", verdict["message"])
 
+    def test_an_english_digit_count_is_enforced_too(self):
+        # Review finding 2026-12-08: "Split into 2 tasks" parsed as None, so a 3-task
+        # call on it passed the over-split check.
+        hook = router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+        hook.on_pre_llm_call(session_id="s5", task_id="t5", turn_id="t5",
+                             user_message="Split into 2 tasks and run them in parallel")
+        verdict = hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s5", task_id="t5", turn_id="t5",
+            args={"tasks": [{"goal": "a"}, {"goal": "b"}, {"goal": "c"}]})
+        self.assertEqual(verdict["action"], "block")
+        self.assertIn("you sent 3 tasks but the request names 2 work items", verdict["message"])
+        self.assertIsNone(hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s5", task_id="t5", turn_id="t5",
+            args={"tasks": [{"goal": "a"}, {"goal": "b"}]}))
+
     def test_a_filler_entry_is_blocked_and_the_real_retry_passes(self):
         # Measured 2026-12-06: the model split correctly, then padded the array with a
         # third task whose goal was the literal word "dummy" (and once "unused").
@@ -754,6 +788,38 @@ class SplitGuardTests(unittest.TestCase):
         hook = router_hook.RouterHook(get_config=config(router_enabled=False))
         self.assertIsNone(hook.on_pre_tool_call(tool_name="delegate_task", session_id="s",
                                                 task_id="t", args={"tasks": [{"goal": "a"}]}))
+
+class StateCapTests(unittest.TestCase):
+    """A new session must not wipe the in-flight guard state of older sessions."""
+
+    def _hook(self):
+        return router_hook.RouterHook(
+            get_config=config(router_enabled=True),
+            poster=lambda url, payload, timeout, api_key="": reply(
+                "delegate_parallel", {"delegate_parallel": 0.9}))
+
+    def test_65_sessions_do_not_wipe_an_active_guard(self):
+        hook = self._hook()
+        for i in range(1, 66):
+            hook.on_pre_llm_call(session_id=f"s{i}", turn_id=f"t{i}",
+                                 user_message=f"2つに分けて並列で {i}")
+        self.assertIn("s1", hook._forced)
+        self.assertIn("s1", hook._request_count)
+        verdict = hook.on_pre_tool_call(
+            tool_name="delegate_task", session_id="s1", turn_id="t1",
+            args={"tasks": [{"goal": "a"}]})
+        self.assertEqual(verdict["action"], "block")
+
+    def test_the_cap_evicts_only_the_oldest_entry(self):
+        hook = self._hook()
+        for i in range(1, router_hook.STATE_LIMIT + 2):
+            hook.on_pre_llm_call(session_id=f"s{i}", turn_id=f"t{i}",
+                                 user_message=f"2つに分けて並列で {i}")
+        self.assertEqual(len(hook._forced), router_hook.STATE_LIMIT)
+        self.assertNotIn("s1", hook._forced)
+        self.assertIn(f"s{router_hook.STATE_LIMIT + 1}", hook._forced)
+        self.assertEqual(len(hook._request_count), router_hook.STATE_LIMIT)
+
 
 class AskGuardTests(unittest.TestCase):
     """pre_tool_call: a split turn that ends in `clarify` is redirected once.

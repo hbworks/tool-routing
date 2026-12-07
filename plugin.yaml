@@ -1,13 +1,15 @@
 name: tool-routing
-version: 0.3.9
+version: 0.3.11
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
   branches, each measured on Qwen3.6-35B-A3B Q4 against a 10-row agent battery:
   a request to split work into parallel subtasks goes to delegate_task with
   tasks[]; a deferred tool whose name and arguments are already known goes
-  straight to tool_call (discovery only when the tool is unknown); facts only the
-  user can supply are asked for instead of guessed. A7 and A5 held 4/4 runs with
+  straight to tool_call when the session offers that bridge (discovery only when
+  the tool is unknown, and with tool deferral off the mcp__ tool is called by its
+  own name); facts only the user can supply are asked for instead of guessed. A7
+  and A5 held 4/4 runs with
   this wording; a two-way version without the "ask" branch made the model call
   tool_search on under-specified requests. Rendered once per session and on
   compaction, so it lands in the cached prefix and never breaks the prompt cache.
@@ -63,7 +65,10 @@ config_schema:
       /v1/systemone) classifies each user message and, only for the
       delegate_parallel class above router_threshold, adds one English line to the
       user message telling the agent to call delegate_task with tasks[]. The system
-      prompt section is unaffected; the hook fails open and never blocks a tool.
+      prompt section is unaffected. The pre_llm_call hint fails open and never blocks
+      a tool; the same switch also arms the pre_tool_call guard, which can refuse a
+      delegate_task that collapses the split or exceeds the request's named count
+      (up to 5 times per turn) and a clarify on a split turn (once, see ask_guard).
   router_url:
     type: str
     default: "http://127.0.0.1:8080/v1/systemone"

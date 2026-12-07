@@ -68,6 +68,16 @@ class DefaultTextTests(unittest.TestCase):
         bullets = [ln for ln in section_mod.read_default().splitlines() if ln.startswith("- ")]
         self.assertEqual(len(bullets), 3)
 
+    def test_the_bridge_rule_is_conditional_on_tool_call_being_offered(self):
+        """Review finding 2026-12-08: with ``tools.tool_search.enabled: off`` core adds no
+        bridge tools, so ``tool_call`` is not a tool at all and an unconditional "always
+        route mcp__ names through tool_call" would pick a call the session cannot make.
+        The default must name both sides."""
+        text = section_mod.read_default()
+        self.assertIn("when `tool_call` is among this session's tools", text)
+        self.assertIn("call it by its own name", text)
+        self.assertNotIn("is always deferred", text)
+
     def test_missing_default_file_raises_loudly(self):
         with self.assertRaises(OSError):
             section_mod.read_default(PLUGIN_DIR / "does-not-exist.md")

@@ -114,9 +114,9 @@ SPLIT_BLOCK = (
     "Collapsing the split into one task, or padding it with a placeholder, is not allowed — and you "
     "must not do the work yourself. "
     # Measured 2026-12-07: after a 1-task block the model over-corrected to 3 entries for a
-    # request that names two, so the count is pinned to what the request names. The guard
-    # cannot see the request itself, so this stays an instruction, not an enforcement claim:
-    # a third real task is not rejected by the code below.
+    # request that names two, so the count is pinned to what the request names. This text
+    # is only reached when the guard could not pin that count (no parseable total, or a
+    # call at or below it), so here it stays an instruction, not an enforcement claim.
     "Use ONLY the subtasks the request names: a request that names two items gets exactly two "
     "entries. Do not add a third entry it did not ask for (a summary, a report, a check)."
 )
@@ -168,11 +168,22 @@ _TEMPLATE_MARKER_RE = re.compile(
 
 #: Work-item counts a request can name. The pre_tool_call guard uses the first explicit
 #: count to reject an over-split ("2つ" + a third entry for the summary). Open-ended
-#: counts ("2件以上") and per-item suffixes ("1本ずつ") are not totals and are skipped.
+#: counts ("2件以上") and per-item suffixes ("1本ずつ", "2 tasks each") are not totals and
+#: are skipped. Four shapes count: a digit + Japanese counter, a kanji numeral + counter,
+#: a digit + English work-item noun ("2 tasks", "3 files"), and a spelled English numeral
+#: ("two"). The English digit form was missing until 2026-12-08: ``named_count("Split into
+#: 2 tasks")`` returned ``None``, so the over-split check could not fire on it.
 _JP_COUNT = {"二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _EN_COUNT = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 _COUNT_RE = re.compile(r"(\d+)\s*(?:つ|件|本|個|項目)(以上|以下|程度|くらい|ずつ)?")
 _JP_COUNT_RE = re.compile(r"([二三四五六])\s*(?:つ|件|本|個|項目)(以上|以下|程度|くらい|ずつ)?")
+#: The noun list is what keeps a stray number from reading as a work-item total: only a
+#: digit followed by one of these words is a count. "each"/"apiece" marks a per-item rate
+#: ("2 tasks each"), not a total, so it lands in group 2 and is skipped like "ずつ".
+_EN_UNIT = (r"(?:sub-?tasks?|tasks?|work\s+items?|items?|files?|articles?|posts?|"
+            r"sections?|parts?|pieces?|entries?|deliverables?)")
+_EN_DIGIT_COUNT_RE = re.compile(r"\b(\d+)\s*" + _EN_UNIT + r"\b(?:(\s+each\b|\s+apiece\b))?",
+                                re.IGNORECASE)
 _EN_COUNT_RE = re.compile(r"\b(two|three|four|five|six)\b", re.IGNORECASE)
 
 
@@ -180,13 +191,16 @@ def named_count(message: Any) -> Optional[int]:
     """The work-item count a request names, or ``None``.
 
     The first explicit count wins ("3本の記事を1本ずつ" is 3, not 1). Open-ended
-    counts ("2件以上") and per-item suffixes ("1本ずつ") are not totals, so they are
-    skipped. Japanese and English are both covered; a message with no count returns
-    ``None``, which means the guard cannot check the arity and stays out of the way.
+    counts ("2件以上") and per-item suffixes ("1本ずつ", "2 tasks each") are not totals,
+    so they are skipped. A digit + Japanese counter, a kanji numeral + counter, a digit
+    + English work-item noun ("2 tasks", "3 files") and a spelled-out English numeral
+    ("two") are all covered; a message with no count returns ``None``, which means the
+    guard cannot check the arity and stays out of the way.
     """
     if not isinstance(message, str):
         return None
-    for pattern, mapping in ((_COUNT_RE, None), (_JP_COUNT_RE, _JP_COUNT)):
+    for pattern, mapping in ((_COUNT_RE, None), (_JP_COUNT_RE, _JP_COUNT),
+                             (_EN_DIGIT_COUNT_RE, None)):
         for match in pattern.finditer(message):
             if match.group(2):
                 continue
@@ -255,6 +269,19 @@ ASK_BLOCK_LIMIT = 1
 #: turns on a model that cannot fix the shape; that is cheaper than a session that ends in
 #: the collapsed split this guard exists to prevent.
 SPLIT_BLOCK_LIMIT = 5
+
+#: Cap for the per-session/per-turn state tables. Eviction removes the oldest single
+#: entry; a full clear would drop an in-flight guard when a new session arrives
+#: (measured 2026-12-08: session 65 cleared _forced, so session 1's one-task
+#: delegate_task passed instead of being blocked).
+#:
+#: Residual risk, accepted: past the cap the oldest entry still goes, so a guard is lost
+#: if ``STATE_LIMIT`` other sessions inject between this turn's hint and its first
+#: ``delegate_task`` — a window of one turn. Nothing in the state says whether a turn is
+#: still in flight, so no eviction order can protect an unfinished guard; the cap only
+#: bounds growth. 512 sessions are far beyond one desktop profile, and losing a guard
+#: costs a collapsed split in one turn, not a wrong split forever.
+STATE_LIMIT = 512
 
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
@@ -678,17 +705,9 @@ class RouterHook:
         if hint is None:
             return None
         if session_id:
-            if len(self._last) > 64:
-                self._last.clear()
-            self._last[session_id] = fingerprint
-            self._forced[session_id] = turn
-            if len(self._forced) > 64:
-                self._forced.clear()
-                self._forced[session_id] = turn
-            count = named_count(message)
-            if len(self._request_count) > 64:
-                self._request_count.clear()
-            self._request_count[session_id] = (turn, count)
+            self._remember(self._last, session_id, fingerprint)
+            self._remember(self._forced, session_id, turn)
+            self._remember(self._request_count, session_id, (turn, named_count(message)))
         logger.info("tool-routing: injected delegate_parallel hint (session=%s)", session_id or "-")
         return {"context": hint}
 
@@ -719,9 +738,7 @@ class RouterHook:
             key = (session_id, turn)
             count = self._ask_blocked.get(key, 0)
             if count < ASK_BLOCK_LIMIT:
-                self._ask_blocked[key] = count + 1
-                if len(self._ask_blocked) > 256:
-                    self._ask_blocked = {key: count + 1}
+                self._remember(self._ask_blocked, key, count + 1)
                 logger.info("tool-routing: blocked a clarify on a split turn (session=%s)",
                             session_id or "-")
                 return {"action": "block", "message": ASK_BLOCK}
@@ -750,9 +767,7 @@ class RouterHook:
             logger.info("tool-routing: letting a malformed delegate_task through after %d blocks "
                         "(session=%s)", count, session_id or "-")
             return None
-        self._blocked[key] = count + 1
-        if len(self._blocked) > 256:
-            self._blocked = {key: count + 1}
+        self._remember(self._blocked, key, count + 1)
         shape = f"{len(tasks)} task(s)" if isinstance(tasks, list) else type(tasks).__name__
         logger.info("tool-routing: blocked a delegate_task on a split turn (%s, attempt %d, session=%s)",
                     shape, count + 1, session_id or "-")
@@ -768,6 +783,15 @@ class RouterHook:
         fallback for a call path that carries no turn id.
         """
         return str(kwargs.get("turn_id") or kwargs.get("task_id") or "")
+
+    @staticmethod
+    def _remember(table: dict, key: Any, value: Any, limit: int = STATE_LIMIT) -> None:
+        """Upsert and evict the oldest single entry; never clear the whole table."""
+        if key in table:
+            table.pop(key)
+        table[key] = value
+        while len(table) > limit:
+            table.pop(next(iter(table)))
 
     def _warn_once(self, key: str, text: str) -> None:
         if key in self._warned:

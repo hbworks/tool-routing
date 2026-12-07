@@ -11,9 +11,11 @@ Tool routing rules. Apply them before choosing a tool.
 
 - Split work into two or more parallel subtasks ("2つに分けて並列で") → `delegate_task` with
   `tasks: [{goal: ...}, {goal: ...}]`, one entry per subtask.
-- A deferred tool whose name and arguments you already have (an `mcp__*` tool the user named, or one you
-  just used) → call `tool_call` directly in one call. Use `tool_search` / `tool_describe` only when you
-  do not yet know the tool name or its schema.
+- A deferred tool (an `mcp__*` name the user gave, or one that only `tool_search` lists) whose name and
+  arguments you already have → when `tool_call` is among this session's tools, call `tool_call` directly
+  in one call. Use `tool_search` / `tool_describe` only when you do not yet know the name or its schema.
+  If `tool_call` is not among this session's tools, deferral is off and that tool is an ordinary one:
+  call it by its own name.
 - Facts only the user can supply (recipient, subject, file path, which project) → ask before acting.
 ```
 
@@ -133,7 +135,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・125件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・131件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
@@ -174,6 +176,17 @@ python3 tests/measure_router.py --url http://127.0.0.1:1234/v1/systemone --model
 - **セッション開始時に固定**される。設定を変えても既存セッションのプロンプトは変わらない（`/new` か再起動）
 - 文面は「指示」であって「保証」ではない。単発の成功で文面を確定しない（同一条件 n≥3）
 - ローカルモデルのツール選択は不安定で、同じ文面でも別の行が動く。**この節を増やして直そうとしない**
+- **遅延ツールの分岐はセッションのツール構成に依存する。** 節は固定テキストなので、`tools.tool_search.enabled: off`
+  （core がブリッジを足さない＝`tool_call` が存在しない）でも同じ文が載る。だから既定文は
+  「`tool_call` があるなら経由／無いなら `mcp__*` を直接呼ぶ」の両側を書く。片側だけにすると、
+  そのセッションで存在しないツールを選ばせる
+- **pre_tool_call の件数ガードは、依頼文から件数が読めたときだけ効く。** 読めるのは
+  `2つ` / `3本` / `三つ` / `two` / `2 tasks` / `3 files` のような形で、`halves` や `2 of them`、
+  数字を含まない並列表現は読めない。読めなかったターンは「2件以上の配列か」と「詰め物が無いか」だけを見る
+- **ガードの状態は `STATE_LIMIT=512` セッションで頭打ち。** 上限を超えると最古の1件を落とすので、
+  あるターンのヒント注入から `delegate_task` までの間に他セッションが512件注入されると、そのターンの
+  ガードは失効する（失うのは1ターン分の強制で、分割そのものは壊れない）。1プロファイルで
+  512セッション同時進行は想定外なので、メモリ上限を優先してこのトレードオフを受け入れている
 
 ## ルーター（任意・既定 off）: A3 を判断モデルに決めさせる
 
@@ -200,7 +213,7 @@ buddy の `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `
 
 - ルーターが `delegate_parallel` と判定したターンに限り、`delegate_task` の `tasks` が
   **2件以上の配列でない**、または**詰め物の項目を含む**（goal が `dummy` 等のプレースホルダ）、
-  または**依頼文が「2つ」「3本」「two」などと件数を言っていて `tasks` がそれを超える**
+  または**依頼文が「2つ」「3本」「two」「2 tasks」などと件数を言っていて `tasks` がそれを超える**
   （まとめ用の3件目など）ときに **最大5回まで block** し、正しい引数の形をそのまま返す
   （3件以上は正当な分割なので通す。「3本を1本ずつ別のエージェントに」を2件に締めると1本落ちる）
 - block は `(session_id, turn_id)` 単位。**次のターンには効かない**（ターンが変われば失効）
@@ -223,7 +236,7 @@ register(ctx)
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
-| `router_enabled` | false | フックの挙動を有効にする（フック自体は常に登録される） |
+| `router_enabled` | false | フックと pre_tool_call ガードの挙動を有効にする（フック自体は常に登録される） |
 | `router_url` | `http://127.0.0.1:8080/v1/systemone` | LM Studio は `http://127.0.0.1:1234/v1/systemone` |
 | `router_model` | `""` | 複数モデルを載せるサーバでは必須（LM Studio / Splash） |
 | `router_api_key_env` | `LM_API_KEY` | トークンの環境変数名 |
