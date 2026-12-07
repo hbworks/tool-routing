@@ -133,7 +133,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・118件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・120件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）

@@ -14,12 +14,15 @@ logger = logging.getLogger(__name__)
 
 def register(ctx):
     """Register the system prompt section and the independent router hooks."""
-    # Diagnosis line: WARNING survives the session-side log level that swallows this
-    # module's INFO. Shows which copy of the plugin the host actually loaded.
+    # Diagnosis line: WARNING only when the router is enabled (where a missing token
+    # fails open silently); INFO on the section-only default so a deliberate
+    # router_enabled=false does not warn on every load. INFO may be dropped by the
+    # session-side log level.
     _probe = router_hook.RouterHook(get_config=getattr(ctx, "get_config", None))
-    logger.warning("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
-                   __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
-                   "set" if _probe.api_key() else "MISSING")
+    _log = logger.warning if _probe.enabled() else logger.info
+    _log("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
+         __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
+         "set" if _probe.api_key() else "MISSING")
     if _probe.enabled() and not _probe.api_key():
         # WARNING, not INFO: a missing token makes every router call 401 and the hook
         # fail open silently. This is the line that would have saved a session.

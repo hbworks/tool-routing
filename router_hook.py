@@ -162,11 +162,14 @@ _TEMPLATE_MARKER_RE = re.compile(
 def _has_filler(tasks: list) -> bool:
     """True when a task cannot do work: no mapping, no goal, or a placeholder goal.
 
-    Mirrors what ``delegate_task`` itself refuses (``tools/delegate_tool_tasks.py``,
-    #81141) so a blocked call comes back with the shape guidance instead of a bare tool
-    error: a bare ``todo``/``task 2``, an unexpanded ``<feature_name>`` template marker,
-    or a placeholder token seen in practice ("dummy", "unused"). The length rule is the
-    tool's business, not the guard's — a terse goal has a better error of its own.
+    Mirrors the tool's refusal patterns (``tools/delegate_tool_tasks.py``, #81141) so a
+    blocked call comes back with the shape guidance instead of a bare tool error, and is
+    deliberately stricter about trailing punctuation: ``task 1。`` / ``TODO。`` are
+    placeholders even though the tool's own bare ``todo`` / ``task N`` pattern misses
+    the punctuation. Other patterns are a bare ``task 2``, an unexpanded
+    ``<feature_name>`` template marker, and tokens seen in practice ("dummy",
+    "unused"). The length rule is the tool's business, not the guard's — a terse goal
+    has a better error of its own.
     """
     for task in tasks:
         goal = task.get("goal") if isinstance(task, Mapping) else None
@@ -184,8 +187,8 @@ def _has_filler(tasks: list) -> bool:
             return True
     return False
 
-#: Returned when the router already flagged this turn as "split in two" and the model
-#: answered by asking the user which task to run instead.
+#: Returned when the router already flagged this turn as a split (2+ independent items)
+#: and the model answered by asking the user which task to run instead.
 #:
 #: Measured 2026-12-07 on the agent2 battery: Qwen4-35B-A3B IQ2_M answers the A3 request
 #: ("2つの子エージェントに分けて並列で走らせて") with `clarify` 0/5, while the same model
@@ -609,10 +612,9 @@ class RouterHook:
 
     def on_pre_llm_call(self, **kwargs: Any) -> Optional[dict[str, Any]]:
         if not self.enabled():
-            # Silent by design until now; that is how a half-configured machine looked
-            # healthy. Once per process is enough.
-            self._warn_once("disabled", "router hook is loaded but router_enabled=false; "
-                                        "nothing will be injected")
+            # The documented default is off; the load-time diagnosis (WARNING only when
+            # enabled) is the place that would catch a half-configured router, so this
+            # path stays silent instead of warning for every section-only profile.
             return None
         session_id = str(kwargs.get("session_id") or "")
         message = kwargs.get("user_message") or ""
@@ -651,8 +653,9 @@ class RouterHook:
         call that collapses the split into one task, or that pads a two-way split with
         a filler third entry (measured 2026-12-06: a goal that read ``"dummy"``).
         Three-or-more real tasks are legitimate (a request that names three subtasks),
-        so the arity test is ``>= 2`` rather than ``== 2``. One block per turn — the
-        retry with real tasks passes.
+        so the arity test is ``>= 2`` rather than ``== 2``. Up to
+        ``SPLIT_BLOCK_LIMIT`` blocks per turn — the retry with real tasks passes; the
+        limit lets a model that cannot fix the shape finish instead of looping.
         """
         if not self.enabled():
             return None

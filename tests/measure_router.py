@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,16 @@ def load_plugin():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def _probability(value: Any) -> float | None:
+    """A JSON number in [0, 1], or ``None``; mirrors ``parse_decision``'s checks."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        return None
+    return number
 
 
 def session_history(items: list[dict[str, Any]], index: int) -> list[dict[str, str]]:
@@ -81,7 +92,9 @@ def main() -> int:
             choice, probability = rh.parse_decision(body)
             node = (body.get("answers") or {}).get("action") if isinstance(body, dict) else None
             probabilities = node.get("probabilities") if isinstance(node, dict) else None
-            p_delegate = probabilities.get("delegate_parallel") if isinstance(probabilities, dict) else None
+            p_delegate = None
+            if isinstance(probabilities, dict):
+                p_delegate = _probability(probabilities.get("delegate_parallel"))
             rows.append({"id": item["id"], "gold": item["gold"], "choice": choice,
                          "p": probability, "p_delegate": p_delegate, "state": state})
         return rows
