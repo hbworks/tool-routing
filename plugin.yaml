@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.7
+version: 0.3.8
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -26,8 +26,9 @@ config_schema:
     type: bool
     default: true
     description: >-
-      Register the section when the plugin loads. Read at plugin load, so a change
-      takes effect in a new session/process, not mid-session.
+      Register the section when the plugin loads. The router hooks are independent:
+      they register even when this is false. Read at plugin load, so a change takes
+      effect in a new session/process, not mid-session.
   text:
     type: str
     default: ""
@@ -56,8 +57,9 @@ config_schema:
     type: bool
     default: false
     description: >-
-      Register the pre_llm_call router hook. When on, a local decision model
-      (Liquid d1 via /v1/systemone) classifies each user message and, only for the
+      Enable the router hook's behaviour. The hook itself is always registered; when
+      off it returns immediately. When on, a local decision model (Liquid d1 via
+      /v1/systemone) classifies each user message and, only for the
       delegate_parallel class above router_threshold, adds one English line to the
       user message telling the agent to call delegate_task with tasks[]. The system
       prompt section is unaffected; the hook fails open and never blocks a tool.
@@ -73,14 +75,17 @@ config_schema:
     description: Model id for endpoints that serve several models (Splash 422s without it).
   router_threshold:
     type: float
-    default: 0.5
+    default: 0.65
     # Valid range is (0, 1]. A NaN, 0, negative or >1 value is not a gate (NaN makes
     # every comparison False, so the hint would always be injected), and falls back to
     # the default with one warning instead of being clamped.
     description: >-
       Gate on the chosen label's own probability (probabilities[choice]), never on
       confidence — confidence summarises the distribution's concentration, so it
-      would move the operating point with the number of options.
+      would move the operating point with the number of options. The default 0.65 is
+      the v3-criteria calibration: the hard negatives stay at or below .36 while
+      R03/R05 are .690/.862, so it keeps a margin and still injects every true split
+      except the follow-up F5 (.584). Lower it only after re-measuring the criteria.
   router_api_key_env:
     type: str
     default: "LM_API_KEY"
@@ -100,7 +105,10 @@ config_schema:
   router_timeout_s:
     type: float
     default: 2.0
-    description: Per-request ceiling. A timeout is an abstention (no hint), not an error.
+    description: >-
+      Per-request ceiling, capped at 30 s (core abandons a hook callback after
+      plugins.hook_callback_timeout, 30 s by default). A timeout is an abstention
+      (no hint), not an error.
   router_context:
     type: bool
     default: true

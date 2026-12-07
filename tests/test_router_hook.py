@@ -34,7 +34,7 @@ class SettingsTests(unittest.TestCase):
         for value in (5, -1, 0, float("nan"), "x"):
             self.assertEqual(
                 router_hook.RouterHook(get_config=config(router_threshold=value)).threshold(),
-                0.5, value)
+                router_hook.DEFAULT_THRESHOLD, value)
 
     def test_timeout_falls_back_when_not_positive(self):
         self.assertEqual(router_hook.RouterHook(get_config=config(router_timeout_s=0)).timeout(), 2.0)
@@ -47,7 +47,7 @@ class SettingsTests(unittest.TestCase):
             raise RuntimeError("config unavailable")
         hook = router_hook.RouterHook(get_config=boom)
         self.assertFalse(hook.enabled())
-        self.assertEqual(hook.threshold(), 0.5)
+        self.assertEqual(hook.threshold(), router_hook.DEFAULT_THRESHOLD)
 
 
 class ParseTests(unittest.TestCase):
@@ -374,6 +374,11 @@ class ContextTriggerTests(unittest.TestCase):
                                                             router_context_trigger_chars=value))
             self.assertEqual(hook.context_trigger_chars(), router_hook.CONTEXT_TRIGGER_CHARS, value)
 
+    def test_a_boolean_context_chars_falls_back_to_the_default(self):
+        hook = router_hook.RouterHook(get_config=config(router_enabled=True,
+                                                        router_context_chars=True))
+        self.assertEqual(hook.context_chars(), router_hook.CONTEXT_CHARS)
+
     def test_the_gate_does_not_check_whitespace_padding(self):
         hook = router_hook.RouterHook(get_config=config(router_enabled=True,
                                                         router_context_trigger_chars=5))
@@ -392,29 +397,25 @@ def _load_plugin_module():
 
 
 class PackageRegistrationTests(unittest.TestCase):
-    """The router hook is only armed when delegate_parallel actually registered.
+    """The section and the router hooks are independent.
 
-    The hint names that tool; if the tool is missing (section disabled, name
-    collision, core API change) the injection would point at nothing.
+    The hint names core's ``delegate_task`` and the guard only needs core's
+    ``delegate_task``/``clarify``, so a disabled section (or an unreadable default)
+    must not disable the router.
     """
 
     class Ctx:
-        def __init__(self, fail_tool=False):
+        def __init__(self, enabled=True):
+            self.settings = {"enabled": enabled, "router_enabled": True, "router_url": "http://x",
+                             "router_model": "m", "router_threshold": 0.7,
+                             "router_api_key_env": "", "router_api_key_file": ""}
             self.calls = []
-            self.fail_tool = fail_tool
 
         def get_config(self, key, default=None):
-            return {"enabled": True, "router_enabled": True, "router_url": "http://x",
-                    "router_model": "m", "router_threshold": 0.7,
-                    "router_api_key_env": "", "router_api_key_file": ""}.get(key, default)
+            return self.settings.get(key, default)
 
         def register_system_prompt_section(self, *args, **kwargs):
             self.calls.append(("section", args[0]))
-
-        def register_tool(self, **kwargs):
-            self.calls.append(("tool", kwargs.get("name")))
-            if self.fail_tool:
-                raise RuntimeError("name collision")
 
         def register_hook(self, name, callback, **kwargs):
             self.calls.append(("hook", name))
@@ -422,9 +423,6 @@ class PackageRegistrationTests(unittest.TestCase):
     def test_both_hooks_are_registered_and_no_tool_is(self):
         ctx = self.Ctx()
         _load_plugin_module().register(ctx)
-        # A plugin handler never receives parent_agent, so it cannot delegate; the
-        # constraint moved to pre_tool_call. Registering the tool again would hand the
-        # model a tool that can only fail.
         self.assertNotIn(("tool", "delegate_parallel"), ctx.calls)
         self.assertIn(("hook", "pre_llm_call"), ctx.calls)
         self.assertIn(("hook", "pre_tool_call"), ctx.calls)
@@ -433,6 +431,13 @@ class PackageRegistrationTests(unittest.TestCase):
         ctx = self.Ctx()
         _load_plugin_module().register(ctx)
         self.assertEqual(ctx.calls[0], ("section", "tool-routing.routing-rules"))
+
+    def test_disabling_the_section_keeps_both_hooks(self):
+        ctx = self.Ctx(enabled=False)
+        _load_plugin_module().register(ctx)
+        self.assertNotIn(("section", "tool-routing.routing-rules"), ctx.calls)
+        self.assertIn(("hook", "pre_llm_call"), ctx.calls)
+        self.assertIn(("hook", "pre_tool_call"), ctx.calls)
 
 
 class HintTemplateTests(unittest.TestCase):
@@ -470,6 +475,14 @@ class GateSettingValidationTests(unittest.TestCase):
         self.assertEqual(self.hook(router_threshold=0.9).threshold(), 0.9)
         self.assertEqual(self.hook(router_threshold=1.0).threshold(), 1.0)
 
+    def test_boolean_values_are_not_numbers(self):
+        self.assertEqual(self.hook(router_threshold=True).threshold(),
+                         router_hook.DEFAULT_THRESHOLD)
+        self.assertEqual(self.hook(router_threshold=False).threshold(),
+                         router_hook.DEFAULT_THRESHOLD)
+        self.assertEqual(self.hook(router_timeout_s=True).timeout(),
+                         router_hook.DEFAULT_TIMEOUT_S)
+
     def test_a_nan_threshold_does_not_inject_a_zero_probability(self):
         hook = router_hook.RouterHook(
             get_config=lambda key, default=None: {"enabled": True, "router_enabled": True,
@@ -495,7 +508,7 @@ class ProbabilityValidationTests(unittest.TestCase):
     """A local model may answer NaN / Infinity / 1.5; none of those is a probability."""
 
     def hint_for(self, value):
-        # Pin the threshold: the gate under test is the default 0.7, not the test helper's.
+        # Pin the threshold: this fixture tests the boundaries at 0.7, not the helper's default.
         hook = router_hook.RouterHook(
             get_config=config(router_enabled=True, router_threshold=0.7),
             poster=lambda url, payload, timeout, api_key="": {
@@ -664,7 +677,7 @@ class SplitGuardTests(unittest.TestCase):
         # guard's message carries the shape, so blocking here is a better round trip.
         # "dummy." is here because the re-review caught the denylist losing its punctuation
         # strip when the patterns were added.
-        for goal in ("task 1", "TODO", "<feature_name>", "dummy.", "unused:"):
+        for goal in ("task 1", "task 1。", "task 1.", "TODO", "TODO。", "<feature_name>", "dummy.", "unused:"):
             fresh = router_hook.RouterHook(
                 get_config=config(router_enabled=True),
                 poster=lambda url, payload, timeout, api_key="": reply(
@@ -731,8 +744,15 @@ class AskGuardTests(unittest.TestCase):
         verdict = self.ask()
         self.assertEqual(verdict["action"], "block")
         self.assertIn("delegate_task", verdict["message"])
-        self.assertIn("two", verdict["message"])
+        self.assertIn("one entry per item", verdict["message"])
         self.assertNotIn("dummy", verdict["message"])
+
+    def test_the_ask_block_is_not_hardcoded_to_two(self):
+        # The router's delegate_parallel class also covers a three-way split (R05);
+        # the message must name the items the request names, not "those two".
+        verdict = self.ask()
+        self.assertNotIn("two", verdict["message"].lower())
+        self.assertIn("every result", verdict["message"])
 
     def test_a_second_clarify_is_let_through(self):
         self.ask()

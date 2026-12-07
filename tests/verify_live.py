@@ -26,8 +26,20 @@ from pathlib import Path
 
 SECTION_ID = "tool-routing.routing-rules"
 QUERY = "「確認」とだけ返して"
-SESSION_ID_RE = re.compile(r"セッション:\s+(local-[0-9a-f]+)")
+# `hermes chat -q --oneshot` prints `session_id:` to stderr; the interactive banner
+# uses `セッション:` on stdout. The old check read only stdout and only the Japanese
+# prefix, so the live check could never see the one-shot exit line.
+SESSION_ID_RE = re.compile(r"(?:session_id|セッション):\s+(local-[0-9a-f]+)")
 LOG_LINE = f"Session plugin prompt section: id={SECTION_ID}"
+
+
+def parse_session_id(*streams: str) -> str | None:
+    """First ``session_id: local-…`` across the given streams, or ``None``."""
+    for text in streams:
+        match = SESSION_ID_RE.search(text or "")
+        if match:
+            return match.group(1)
+    return None
 
 
 def profile_home(profile: str) -> Path:
@@ -45,24 +57,31 @@ def run_turn(profile: str) -> str:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"hermes chat failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}")
-    match = SESSION_ID_RE.search(proc.stdout)
-    if not match:
-        raise RuntimeError(f"could not read the session id from the CLI output:\n{proc.stdout[-800:]}")
-    return match.group(1)
+    session_id = parse_session_id(proc.stderr, proc.stdout)
+    if not session_id:
+        raise RuntimeError(
+            "could not read the session id from the CLI output "
+            f"(stdout/stderr tail):\n{(proc.stdout or '')[-400:]}\n{(proc.stderr or '')[-400:]}"
+        )
+    return session_id
 
 
 def log_fingerprint(home: Path, session_id: str) -> str | None:
-    logs = sorted(home.glob("logs/agent.log*"))
-    if not logs:
-        return None
-    for path in logs:
-        try:
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    if LOG_LINE in line and session_id in line:
-                        return line.strip()
-        except OSError:
-            continue
+    # The section line is written by the session process, but thread-derived log lines
+    # have been seen under the global ~/.hermes/logs path too; check both.
+    roots = [home / "logs"]
+    global_logs = Path.home() / ".hermes" / "logs"
+    if global_logs != home / "logs":
+        roots.append(global_logs)
+    for root in roots:
+        for path in sorted(root.glob("agent.log*")):
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if LOG_LINE in line and session_id in line:
+                            return line.strip()
+            except OSError:
+                continue
     return None
 
 

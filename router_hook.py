@@ -25,7 +25,7 @@ Settings live in ``plugins.entries.tool-routing.settings``:
 
   ``router_enabled``   bool   off by default; the section still works without it
   ``router_url``       str    default http://127.0.0.1:8080/v1/systemone
-  ``router_threshold`` float  gate on ``probabilities[choice]`` (default 0.5)
+  ``router_threshold`` float  gate on ``probabilities[choice]`` (default 0.65)
   ``router_timeout_s`` float  per-request ceiling (default 2.0)
   ``router_model``     str    model id for servers that serve several models on one
                               endpoint (LM Studio and Splash both need it)
@@ -53,11 +53,17 @@ from typing import Any, Callable, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://127.0.0.1:8080/v1/systemone"
-DEFAULT_THRESHOLD = 0.5
+#: v3-criteria calibration (2026-12-06): the hard negatives stay at or below .36
+#: (H8 .352 in the session condition; .247 in the recorded table), while R03/R05
+#: are .690/.862. 0.65 keeps a margin and still injects every true split except the
+#: follow-up F5 (.584).
+DEFAULT_THRESHOLD = 0.65
 DEFAULT_TIMEOUT_S = 2.0
 
-#: Ceiling for router_timeout_s. The hook runs inline, so a typo of 1e9 would freeze a turn.
-MAX_TIMEOUT_S = 60.0
+#: Ceiling for router_timeout_s. The hook runs inline and core abandons a hook callback
+#: after plugins.hook_callback_timeout (30 s by default), so a longer HTTP timeout would
+#: never be observed as the plugin's own abstention.
+MAX_TIMEOUT_S = 30.0
 
 QUESTION = "action"
 
@@ -105,7 +111,13 @@ SPLIT_BLOCK = (
     '\n"tasks": [{"goal": "<subtask 1>", "context": "<paths>"}, '
     '{"goal": "<subtask 2>", "context": "<paths>"}, …one entry per subtask]\n'
     "Collapsing the split into one task, or padding it with a placeholder, is not allowed — and you "
-    "must not do the work yourself."
+    "must not do the work yourself. "
+    # Measured 2026-12-07: after a 1-task block the model over-corrected to 3 entries for a
+    # request that names two, so the count is pinned to what the request names. The guard
+    # cannot see the request itself, so this stays an instruction, not an enforcement claim:
+    # a third real task is not rejected by the code below.
+    "Use ONLY the subtasks the request names: a request that names two items gets exactly two "
+    "entries. Do not add a third entry it did not ask for (a summary, a report, a check)."
 )
 
 
@@ -161,9 +173,12 @@ def _has_filler(tasks: list) -> bool:
         if not isinstance(goal, str) or not goal.strip():
             return True
         flat = " ".join(goal.lower().split())
-        # The denylist tolerates trailing punctuation ("dummy."); the tool's own patterns
-        # are matched on its normalisation, which does not strip it.
-        if flat.rstrip(".:。、") in FILLER_GOALS or _PLACEHOLDER_GOAL_RE.match(flat):
+        # Both the denylist and the tool's own patterns get the same trailing-punctuation
+        # strip: "task 1。" (a Japanese sentence end) is a placeholder in practice even
+        # though the tool's own ^(todo|task\s*\d+)$ misses it. The guard may be stricter
+        # than the tool here; the tool error is still a valid filter behind this one.
+        stripped = flat.rstrip(".:。、")
+        if stripped in FILLER_GOALS or _PLACEHOLDER_GOAL_RE.match(stripped):
             return True
         if _TEMPLATE_MARKER_RE.search(goal):
             return True
@@ -178,10 +193,10 @@ def _has_filler(tasks: list) -> bool:
 #: is the router's own per-turn verdict, so the ask_user class is never touched and no
 #: model identity is involved.
 ASK_BLOCK = (
-    "Stop asking and delegate: this request already names two independent work items. "
-    "Call `delegate_task` once with `tasks` holding exactly those two items, each `goal` "
-    "self-contained (the child cannot see this conversation). Do not call `clarify` to ask "
-    "which task to run — split it yourself, then report both results."
+    "Stop asking and delegate: this request already names independent work items. "
+    "Call `delegate_task` once with `tasks` holding one entry per item the request names, "
+    "each `goal` self-contained (the child cannot see this conversation). Do not call "
+    "`clarify` to ask which task to run — split it yourself, then report every result."
 )
 
 #: One refusal is enough: a model that insists still gets its question through.
@@ -321,6 +336,11 @@ def read_env_file(path: Any, name: str) -> str:
 
 
 def as_float(value: Any, default: float) -> float:
+    # A bool is an int in Python: float(True) == 1.0 would turn a stray
+    # `router_threshold: true` into a full-confidence gate and `router_timeout_s: true`
+    # into one second. A numeric setting is a number, not a boolean.
+    if isinstance(value, bool):
+        return default
     try:
         return float(value)
     except (TypeError, ValueError):
@@ -482,6 +502,8 @@ class RouterHook:
 
     def context_chars(self) -> int:
         value = self._setting("router_context_chars", CONTEXT_CHARS)
+        if isinstance(value, bool):  # bool is an int; true must not mean "1 char"
+            return CONTEXT_CHARS
         try:
             chars = int(value)
         except (TypeError, ValueError):

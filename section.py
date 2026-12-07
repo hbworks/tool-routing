@@ -121,6 +121,8 @@ class PromptSection:
 
     def max_chars(self) -> int:
         raw = self._setting("max_chars", DEFAULT_MAX_CHARS)
+        if isinstance(raw, bool):  # bool is an int; true must not mean "1 char"
+            return DEFAULT_MAX_CHARS
         try:
             value = int(raw)
         except (TypeError, ValueError):
@@ -154,7 +156,7 @@ class PromptSection:
             return ""
         try:
             text = normalize(path.read_text(encoding="utf-8"))
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             self._warn_once(
                 f"read:{path}",
                 "text_file could not be read (%s): %s; using text/default instead" % (path, exc),
@@ -184,7 +186,10 @@ class PromptSection:
             self._warn_once(
                 "render", "section render failed (%s); falling back to the built-in default" % (exc,)
             )
-            safe = clip(self._default_text, MAX_CHARS_CEILING)
+            # Core skips a section whose text exceeds the registered max_chars, so the
+            # fallback must obey the same limit as the normal path, not just the hard
+            # 4000-char ceiling.
+            safe = clip(self._default_text, self.max_chars())
             return safe
 
     # ----------------------------------------------------------------- helpers

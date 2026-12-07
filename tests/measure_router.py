@@ -50,7 +50,9 @@ def main() -> int:
     parser.add_argument("--followup", default=str(HERE / "items" / "router-ja-followup.json"))
     parser.add_argument("--main", default="")
     parser.add_argument("--hardneg", default="")
-    parser.add_argument("--threshold", type=float, default=0.7)
+    # The README's install examples and the v3 calibration use 0.65; keep the
+    # measurement tool on that operating point instead of the old 0.7.
+    parser.add_argument("--threshold", type=float, default=0.65)
     parser.add_argument("--trigger", type=int, default=None,
                         help="override router_context_trigger_chars (0 = always prepend)")
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -74,11 +76,14 @@ def main() -> int:
         for index, item in enumerate(items):
             history = item.get("history") if own_history else session_history(items, index)
             state = hook.state_for(item["prompt"], history)
-            choice, probability = rh.parse_decision(
-                rh.post_json(args.url, rh.build_payload(state, model=args.model),
-                             timeout=args.timeout, api_key=args.api_key))
+            body = rh.post_json(args.url, rh.build_payload(state, model=args.model),
+                                timeout=args.timeout, api_key=args.api_key)
+            choice, probability = rh.parse_decision(body)
+            node = (body.get("answers") or {}).get("action") if isinstance(body, dict) else None
+            probabilities = node.get("probabilities") if isinstance(node, dict) else None
+            p_delegate = probabilities.get("delegate_parallel") if isinstance(probabilities, dict) else None
             rows.append({"id": item["id"], "gold": item["gold"], "choice": choice,
-                         "p": probability, "state": state})
+                         "p": probability, "p_delegate": p_delegate, "state": state})
         return rows
 
     def report(name: str, rows: list[dict[str, Any]]) -> None:
@@ -88,17 +93,25 @@ def main() -> int:
         false_pos = [r for r in rows if r["gold"] != "delegate_parallel"
                      and r["choice"] == "delegate_parallel"
                      and r["p"] is not None and r["p"] >= args.threshold]
+        # The README's threshold-sweep table uses the delegate_parallel probability,
+        # independent of which label won; keep that stricter count too.
+        delegate_fire = [r for r in rows if r["gold"] != "delegate_parallel"
+                         and r["p_delegate"] is not None and r["p_delegate"] >= args.threshold]
         correct = sum(1 for r in rows if r["choice"] == r["gold"])
         print(f"\n{name}: {correct}/{len(rows)} labels, delegate injected "
-              f"{len(injected)}/{len(gold_del)} at t={args.threshold}, false positives {len(false_pos)}")
+              f"{len(injected)}/{len(gold_del)} at t={args.threshold}, "
+              f"delegate-p fire {len(delegate_fire)}, false positives {len(false_pos)}")
         for row in rows:
             mark = "ok" if row["choice"] == row["gold"] else "MISS"
             gate = "INJECT" if row in injected else ""
             probability = "n/a" if row["p"] is None else f"{row['p']:.3f}"
+            p_delegate = "n/a" if row["p_delegate"] is None else f"{row['p_delegate']:.3f}"
             print(f"  {row['id']:>4} {row['gold']:<17} -> {row['choice'] or '(none)':<17} "
-                  f"p={probability:>5} {mark:<4} {gate}")
+                  f"p={probability:>5} p_del={p_delegate:>5} {mark:<4} {gate}")
         for row in false_pos:
             print(f"  FALSE POSITIVE {row['id']}: {row['state'][:120]!r}")
+        for row in delegate_fire:
+            print(f"  DELEGATE-P FIRE {row['id']}: p_del={row['p_delegate']:.3f}")
 
     report("follow-up", rows_for(args.followup, own_history=True))
     if args.main:

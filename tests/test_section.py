@@ -50,6 +50,9 @@ class RecordingCtx:
         )
         return "registration"
 
+    def register_hook(self, name, callback, **kwargs):
+        self.calls.append({"hook": name})
+
 
 class DefaultTextTests(unittest.TestCase):
     def test_shipped_default_has_the_three_branches(self):
@@ -110,7 +113,7 @@ class ResolutionTests(unittest.TestCase):
         return section_mod.PromptSection(
             get_config=_reader(settings),
             default_text=self.default,
-            warn=warn or (lambda message, args: None),
+            warn=warn or (lambda message: None),
         )
 
     def test_no_settings_uses_the_default(self):
@@ -164,6 +167,20 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(self._section({"max_chars": 0}).max_chars(), section_mod.DEFAULT_MAX_CHARS)
         self.assertEqual(self._section({"max_chars": -5}).max_chars(), section_mod.DEFAULT_MAX_CHARS)
         self.assertEqual(self._section({"max_chars": "lots"}).max_chars(), section_mod.DEFAULT_MAX_CHARS)
+        self.assertEqual(self._section({"max_chars": True}).max_chars(), section_mod.DEFAULT_MAX_CHARS)
+
+    def test_an_undecodable_text_file_falls_back_within_max_chars(self):
+        path = self.tmp / "bad.md"
+        path.write_bytes(b"\xff\xfe\x00bad")
+        warnings = []
+        source = section_mod.PromptSection(
+            get_config=_reader({"max_chars": 50, "text_file": str(path)}),
+            default_text="D" * 200,
+            warn=warnings.append,
+        )
+        rendered = source.render({})
+        self.assertLessEqual(len(rendered), 50)
+        self.assertTrue(any("could not be read" in warning for warning in warnings))
 
     def test_render_clips_and_warns_instead_of_regressing_to_the_default(self):
         warnings = []
@@ -190,8 +207,9 @@ class RegisterContractTests(unittest.TestCase):
     def test_registers_the_stable_id_position_and_ceiling(self):
         ctx = RecordingCtx({"max_chars": 900})
         self.register(ctx)
-        self.assertEqual(len(ctx.calls), 1)
-        call = ctx.calls[0]
+        sections = [call for call in ctx.calls if "id" in call]
+        self.assertEqual(len(sections), 1)
+        call = sections[0]
         self.assertEqual(call["id"], "tool-routing.routing-rules")
         self.assertEqual(call["position"], "after_memory")
         self.assertEqual(call["max_chars"], 900)
@@ -204,10 +222,12 @@ class RegisterContractTests(unittest.TestCase):
         pattern = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
         self.assertIsNotNone(pattern.fullmatch(section_mod.SECTION_ID))
 
-    def test_disabled_setting_registers_nothing(self):
+    def test_disabled_setting_skips_the_section_but_keeps_the_router_hooks(self):
         ctx = RecordingCtx({"enabled": False})
         self.register(ctx)
-        self.assertEqual(ctx.calls, [])
+        self.assertEqual([call for call in ctx.calls if "id" in call], [])
+        self.assertEqual([call["hook"] for call in ctx.calls if "hook" in call],
+                         ["pre_llm_call", "pre_tool_call"])
 
     def test_ctx_without_get_config_still_registers_the_default(self):
         class Bare:

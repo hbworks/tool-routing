@@ -13,13 +13,13 @@ logger = logging.getLogger(__name__)
 
 
 def register(ctx):
-    """Register the system prompt section (cache-safe: rendered once per session)."""
+    """Register the system prompt section and the independent router hooks."""
     # Diagnosis line: WARNING survives the session-side log level that swallows this
     # module's INFO. Shows which copy of the plugin the host actually loaded.
     _probe = router_hook.RouterHook(get_config=getattr(ctx, "get_config", None))
-    logger.info("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
-                __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
-                "set" if _probe.api_key() else "MISSING")
+    logger.warning("tool-routing: loaded %s (router enabled=%s url=%s model=%s threshold=%s key=%s)",
+                   __file__, _probe.enabled(), _probe.url(), _probe.model(), _probe.threshold(),
+                   "set" if _probe.api_key() else "MISSING")
     if _probe.enabled() and not _probe.api_key():
         # WARNING, not INFO: a missing token makes every router call 401 and the hook
         # fail open silently. This is the line that would have saved a session.
@@ -27,26 +27,39 @@ def register(ctx):
                        "set plugins.entries.tool-routing.settings.router_api_key_file "
                        "to the profile's .env (the gateway does not inherit it)")
     getter = getattr(ctx, "get_config", None)
-    source = PromptSection(get_config=getter if callable(getter) else None)
-    if not source.enabled():
+    source = None
+    try:
+        source = PromptSection(get_config=getter if callable(getter) else None)
+    except Exception as exc:
+        logger.warning("tool-routing: prompt section unavailable (%s: %s); "
+                       "router hooks still register", type(exc).__name__, exc)
+    if source is not None and source.enabled():
+        limit = source.max_chars()
+        try:
+            ctx.register_system_prompt_section(SECTION_ID, source.render, position=POSITION, max_chars=limit)
+        except Exception as exc:
+            logger.warning("tool-routing: could not register the prompt section (%s: %s); "
+                           "router hooks still register", type(exc).__name__, exc)
+        else:
+            logger.info(
+                "tool-routing: registered system prompt section %s (position=%s, max_chars=%d, default=%d chars)",
+                SECTION_ID,
+                POSITION,
+                limit,
+                len(source.default_text()),
+            )
+    else:
         logger.info(
-            "tool-routing: disabled by settings "
-            "(plugins.entries.tool-routing.settings.enabled=false); no section registered"
+            "tool-routing: no section registered "
+            "(plugins.entries.tool-routing.settings.enabled=false or an unreadable default); "
+            "router hooks are independent"
         )
-        return
-    limit = source.max_chars()
-    ctx.register_system_prompt_section(SECTION_ID, source.render, position=POSITION, max_chars=limit)
-    logger.info(
-        "tool-routing: registered system prompt section %s (position=%s, max_chars=%d, default=%d chars)",
-        SECTION_ID,
-        POSITION,
-        limit,
-        len(source.default_text()),
-    )
     # The delegate tool is gone on purpose: a plugin handler never receives
     # `parent_agent`, so it cannot start a delegation (core rejects a dict result first,
     # then "needs an agent context"). The split constraint now lives at the boundary —
     # router_hook's pre_tool_call rejects a one-task `delegate_task` on a split turn.
+    # The hook and guard name only core tools (`delegate_task`, `clarify`), so they are
+    # independent of the section: disabling the section must not disable the router.
     router_hook.register(ctx)
 
 

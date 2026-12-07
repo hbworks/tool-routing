@@ -84,7 +84,7 @@ core 側の仕様（`hermes_cli/plugins_context.py:795`、`hermes_cli/plugins_di
 
 | キー | 型 | 既定 | 意味 |
 |---|---|---|---|
-| `enabled` | bool | `true` | `false` ならセクションを登録しない |
+| `enabled` | bool | `true` | `false` ならセクションを登録しない（ルーターのフックは独立して登録される） |
 | `text` | str | `""` | 既定文を差し替えるインライン文字列 |
 | `text_file` | str | `""` | 絶対パス or `~/` で始まる UTF-8 ファイル。`text` より優先 |
 | `max_chars` | int | `3000` | 描画上限。1〜4000 に丸める |
@@ -133,7 +133,7 @@ hermes -p <profile> plugins show tool-routing      # Status: enabled を確認
 ## 検証
 
 ```bash
-# 1. 単体（依存なし・56件。hp が venv と PYTHONPATH を面倒みる）
+# 1. 単体（依存なし・118件。hp が venv と PYTHONPATH を面倒みる）
 hp test tool-routing
 
 # 2. マニフェスト（絶対パスで渡す。名前を渡すと is not a directory）
@@ -158,7 +158,8 @@ in-process で `render_system_prompt_sections()` を叩く検証は、`plugins.i
 10件＋任意で model-bench の main/hard-negative）。`--trigger 0` が旧来の常時前置。
 
 ```bash
-python3 tests/measure_router.py --url http://127.0.0.1:8080/v1/systemone \
+python3 tests/measure_router.py --url http://127.0.0.1:1234/v1/systemone --model d1-3b \
+  --threshold 0.65 \
   --main ~/Dev/git/hermes-plugins/model-bench/arms/router-ja-20.json \
   --hardneg ~/Dev/git/hermes-plugins/model-bench/arms/router-ja-hardneg.json
 ```
@@ -199,34 +200,34 @@ buddy の `router_url` は **LM Studio（`http://127.0.0.1:1234/v1/systemone`, `
 
 - ルーターが `delegate_parallel` と判定したターンに限り、`delegate_task` の `tasks` が
   **2件以上の配列でない**、または**詰め物の項目を含む**（goal が `dummy` 等のプレースホルダ）
-  ときに **最大3回まで block** し、正しい引数の形をそのまま返す
+  ときに **最大5回まで block** し、正しい引数の形をそのまま返す
   （3件以上は正当な分割なので通す。「3本を1本ずつ別のエージェントに」を2件に締めると1本落ちる）
 - block は `(session_id, turn_id)` 単位。**次のターンには効かない**（ターンが変われば失効）
 - `tasks` を JSON 文字列で送る癖があるため（実測 5回中4回）、文言に
   `"tasks": [{"goal": …}, {"goal": …}]` をそのまま載せる
-- 上限3回は「形を教える」と「ループさせない」の両立。超えたら通す
+- 上限5回は「形を教える」と「ループさせない」の両立。超えたら通す
 
 ```
 register(ctx)
   └─ ctx.register_hook("pre_llm_call", hook.on_pre_llm_call)
-        settings.router_enabled が true のときだけ動く（既定 false）
+        settings.router_enabled が true のときだけ判定する（既定 false。フックは常に登録）
         戻り値 {"context": "..."} = システムプロンプトではなくユーザーメッセージ側に付く
         → キャッシュ済みプレフィックスを壊さない / router 呼び出し失敗時は何もしない（fail-open）
   └─ ctx.register_hook("pre_tool_call", hook.on_pre_tool_call)
         router_enabled が true で、router がそのターンを delegate_parallel と判定した場合のみ
-        delegate_task の tasks が2件未満のとき block（最大3回まで）
+        delegate_task の tasks が2件未満のとき block（最大5回まで）
 ```
 
 - 詳細は `docs/d1-router-measurement.md`（`.gitignore` 済み・ローカル記録）を参照。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
-| `router_enabled` | false | フックを登録する |
+| `router_enabled` | false | フックの挙動を有効にする（フック自体は常に登録される） |
 | `router_url` | `http://127.0.0.1:8080/v1/systemone` | LM Studio は `http://127.0.0.1:1234/v1/systemone` |
 | `router_model` | `""` | 複数モデルを載せるサーバでは必須（LM Studio / Splash） |
 | `router_api_key_env` | `LM_API_KEY` | トークンの環境変数名 |
 | `router_api_key_file` | `""` | 環境変数が未設定の場合に読む dotenv ファイルを明示（未指定なら profile の `.env`、次に `~/.hermes/.env`） |
-| `router_threshold` | 0.5 | `probabilities[choice]` に対する閾値。**0.65 推奨**（下げる前に criteria の文言を直す: 0.5 では「並列でリクエストを投げるコード」等の hard negative を誤爆する） |
+| `router_threshold` | 0.65 | `probabilities[choice]` に対する閾値。v3 文言の較正値（罠は .36 以下、R03 .690 / R05 .862。0.5 まで下げると F5 p=.584 も拾えるが、罠との余裕が減る。下げる前に criteria の文言を直す） |
 | `router_timeout_s` | 2.0 | タイムアウトは「何もしない」であってエラーではない |
 | `router_context` | true | 直前のユーザー依頼・アシスタント応答を分類 state に加える。false なら今回の依頼文だけを分類 |
 | `router_context_trigger_chars` | 30 | **この字数以下の依頼だけ**前置する。0 は常時前置（旧挙動） |
