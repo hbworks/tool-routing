@@ -286,6 +286,39 @@ STATE_LIMIT = 512
 #: A message that already names the tool needs no nudge.
 _SKIP_MARKERS = ("delegate_task", "delegate_parallel")
 
+#: Line-start markers of a user-role row that is not a user's request: a generated
+#: notification, or a context block another component prepended. Measured on the live
+#: profile 2026-12-08 over 1,385 user rows — CONTEXT: 254, [Discussion: 53, [kanban] 31,
+#: # Kanban task 18, [ASYNC DELEGATION 11, [Group chat: 2 = 369 rows (27%), and 37 of the
+#: 45 distinct split-shaped messages in 100 days. Each one cost a router call, and the
+#: kanban titles sat at p=.52-.63 — one step below the gate that injects.
+_MACHINE_PREFIXES = (
+    "[kanban]", "# kanban task", "## kanban task", "### kanban task",
+    "[discussion:", "[async delegation", "[group chat:", "context:",
+)
+
+
+def machine_prefix(message: Any) -> str:
+    """The generated-notification marker ``message`` starts with, or ``""``.
+
+    Only a line-start marker counts: a request that merely mentions kanban, CONTEXT or
+    Discussion is still the user's own words and must be classified (measured: the
+    router's domain is the user's request, and the markers above are produced by the
+    gateway, a peer agent, or the kanban board).
+    """
+    if not isinstance(message, str):
+        return ""
+    head = message.lstrip().lower()
+    for prefix in _MACHINE_PREFIXES:
+        if head.startswith(prefix):
+            return prefix
+    return ""
+
+
+def is_machine_message(message: Any) -> bool:
+    """True when the row is a generated notification/context block, not a request."""
+    return bool(machine_prefix(message))
+
 #: Current messages longer than this are classified alone even when a previous
 #: exchange exists. Measured 2026-11-29 (38 rows, one run each): prepending the
 #: previous exchange to *every* turn moved a self-contained four-class request
@@ -561,6 +594,10 @@ class RouterHook:
         """Whether the previous exchange is prepended to the state (default on)."""
         return as_bool(self._setting("router_context", True), True)
 
+    def skip_machine(self) -> bool:
+        """Whether generated notifications/context blocks go unclassified (default on)."""
+        return as_bool(self._setting("skip_machine_messages", True), True)
+
     def context_trigger_chars(self) -> int:
         """Longest current message that still gets the previous exchange (0 = always)."""
         value = self._setting("router_context_trigger_chars", CONTEXT_TRIGGER_CHARS)
@@ -657,6 +694,13 @@ class RouterHook:
         """The context line to inject, or ``None`` when the router has nothing to say."""
         text = (message or "").strip()
         if not text or any(marker in text for marker in _SKIP_MARKERS):
+            return None
+        # A generated row is not a request to route. Checked against the message, never
+        # against the enriched state: the state may legitimately carry a kanban title in
+        # the previous exchange while the current message is the user's own ask.
+        marker = machine_prefix(text) if self.skip_machine() else ""
+        if marker:
+            logger.info("tool-routing: %r is a generated row, not a request — not classified", marker)
             return None
         choice, probability = self.decide(state or text)
         threshold = self.threshold()

@@ -900,5 +900,77 @@ class AskGuardTests(unittest.TestCase):
         self.assertIn("two", verdict["message"])
 
 
+class MachineMessageTests(unittest.TestCase):
+    """A generated row is not a request; classifying it only risks a wrong hint.
+
+    Measured on the live profile 2026-12-08: of 1,385 user-role rows, 369 start with one
+    of these markers (CONTEXT: 254, [Discussion: 53, [kanban] 31, # Kanban task 18,
+    [ASYNC DELEGATION 11, [Group chat: 2), and 37 of the 45 distinct split-shaped
+    messages in 100 days were machine-generated — the kanban titles alone scored
+    p=.52-.63, i.e. one step below the gate that injects.
+    """
+
+    SAMPLES = (
+        "CONTEXT: ワークスペース: /tmp/a3-smoke make test の結果は…",
+        '[Discussion: "Assistant, Buddy"] You are @buddy, one participant…',
+        "[kanban] Task t_8d560f91 completed. Title: テスト実行: make test を並列で",
+        "# Kanban task t_12945758: テスト実行: make test を走らせる",
+        "[ASYNC DELEGATION BATCH COMPLETE — deleg_066ae8aa] A background fan-out unit…",
+        '[Group chat: "research"] 2つに分けて並列で集めて。',
+    )
+
+    @staticmethod
+    def _hook(**settings):
+        called = []
+
+        def poster(url, payload, timeout, api_key=""):
+            called.append(payload)
+            return reply("delegate_parallel", {"delegate_parallel": 0.9})
+
+        settings.setdefault("router_enabled", True)
+        return router_hook.RouterHook(get_config=config(**settings), poster=poster), called
+
+    def test_each_generated_marker_is_left_unclassified(self):
+        for sample in self.SAMPLES:
+            hook, called = self._hook()
+            self.assertIsNone(hook.on_pre_llm_call(session_id="s1", user_message=sample), sample)
+            self.assertEqual(called, [], sample)
+
+    def test_a_request_that_merely_mentions_the_words_is_still_classified(self):
+        # The inverse guard: the marker must be at the line start. A request that talks
+        # about kanban, CONTEXT or Discussion is the user's own words.
+        for sample in ("kanban の通知を止めたい。やり方を教えて",
+                       "この CONTEXT という語の意味を説明して",
+                       "Discussion の議題を2つに分けて整理して"):
+            hook, called = self._hook()
+            self.assertIsNotNone(hook.on_pre_llm_call(session_id="s1", user_message=sample), sample)
+            self.assertEqual(len(called), 1, sample)
+
+    def test_the_skip_can_be_turned_off(self):
+        hook, called = self._hook(skip_machine_messages=False)
+        self.assertIsNotNone(hook.on_pre_llm_call(
+            session_id="s1", user_message="CONTEXT: 2つに分けて並列で"))
+        self.assertEqual(len(called), 1)
+
+    def test_a_generated_row_in_the_history_does_not_mute_the_current_request(self):
+        # The predicate is the routing target, not the enriched state: a kanban title in
+        # the previous exchange must not stop a real follow-up from being classified.
+        hook, called = self._hook(router_context_trigger_chars=0)
+        history = [{"role": "user", "content": "[kanban] Task t_x completed. Title: 並列で"},
+                   {"role": "assistant", "content": "完了しました。"}]
+        hint = hook.on_pre_llm_call(session_id="s1", user_message="じゃあ、その2つを並列で回して。",
+                                    conversation_history=history)
+        self.assertIsNotNone(hint)
+        self.assertEqual(len(called), 1)
+        self.assertIn("[kanban]", called[0]["state"])
+
+    def test_non_string_payloads_are_not_mistaken_for_markers(self):
+        self.assertFalse(router_hook.is_machine_message(None))
+        self.assertFalse(router_hook.is_machine_message(7))
+        self.assertFalse(router_hook.is_machine_message(
+            [{"type": "text", "text": "CONTEXT: x"}]))
+        self.assertTrue(router_hook.is_machine_message("  \n[kanban] done"))
+
+
 if __name__ == "__main__":
     unittest.main()

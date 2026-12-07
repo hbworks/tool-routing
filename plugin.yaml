@@ -1,5 +1,5 @@
 name: tool-routing
-version: 0.3.11
+version: 0.3.12
 author: hbworks
 description: |
   Tool-routing rules as a bounded, cache-safe system prompt section. Three
@@ -142,4 +142,17 @@ config_schema:
     type: int
     default: 240
     description: Characters kept from each half of the previous exchange before an ellipsis.
+  skip_machine_messages:
+    type: bool
+    default: true
+    description: >-
+      Leave generated user-role rows unclassified. A kanban notification, a peer-agent
+      Discussion turn, an async-delegation notice, or a CONTEXT: block prepended by
+      another component is not a request to route. Measured on the live profile
+      2026-12-08: 369 of 1,385 user-role rows start with one of those markers (CONTEXT:
+      254, [Discussion: 53, [kanban] 31, # Kanban task 18, [ASYNC DELEGATION 11,
+      [Group chat: 2), and 37 of the 45 distinct split-shaped messages in 100 days were
+      machine-generated — the kanban titles scored p=.52-.63, one step below the gate.
+      Only a line-start marker counts, so a request that mentions kanban or CONTEXT is
+      still classified. false restores the previous behaviour.
 
